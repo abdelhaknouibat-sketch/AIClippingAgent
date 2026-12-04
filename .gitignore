@@ -52,3 +52,5 @@ media/output/
 agents/quality_inspector/agent_backup.py
 # FFmpeg archive
 tools/ffmpeg.zip
+# Local AI models and transcription binaries
+models/
