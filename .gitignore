@@ -1,0 +1,54 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Python development
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+
+# Local data
+data/database/*
+data/logs/*
+data/reports/*
+!**/.gitkeep
+
+# Workspace
+workspace/inbox/*
+workspace/projects/*
+workspace/exports/*
+workspace/temp/*
+
+# Generated media
+media/input/*
+media/output/*
+
+# IDE
+.idea/
+.vscode/
+
+# Operating system
+Thumbs.db
+.DS_Store
+# FFmpeg distribution (keep locally)
+tools/ffmpeg/
+
+# Local reports
+data/reports/
+
+# Test and generated videos
+media/input/
+media/output/
+
+# Backup files
+agents/quality_inspector/agent_backup.py
+# FFmpeg archive
+tools/ffmpeg.zip

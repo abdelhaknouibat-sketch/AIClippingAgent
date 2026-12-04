@@ -1,0 +1,121 @@
+[
+    {
+        "campaign_key": "SIM-001",
+        "platform": "SIMULATED",
+        "title": "Technology Podcast Clips",
+        "campaign_url": "SIMULATED://campaign/SIM-001",
+        "details": {
+            "campaign_type": "clipping",
+            "category": "technology",
+            "source_material_available": true,
+            "source_material_reference": "SIMULATED://technology-podcast",
+            "supported_platforms": [
+                "TikTok",
+                "Instagram Reels",
+                "YouTube Shorts"
+            ],
+            "brief_available": true,
+            "requirements": {
+                "output": {
+                    "aspect_ratio": "9:16",
+                    "min_duration_seconds": 30,
+                    "max_duration_seconds": 60,
+                    "resolution": "1080x1920",
+                    "max_clips_per_source": 5
+                },
+                "editing": {
+                    "style": "dynamic",
+                    "captions_required": true,
+                    "hook_required": true,
+                    "cta_required": false,
+                    "required_text": [],
+                    "prohibited_content": [],
+                    "music_policy": "Use campaign-provided or properly licensed music.",
+                    "required_effects": []
+                },
+                "publishing": {
+                    "platforms": [
+                        "TikTok",
+                        "Instagram Reels",
+                        "YouTube Shorts"
+                    ],
+                    "caption_required": true,
+                    "hashtags_required": false
+                },
+                "submission": {
+                    "method": "publish_url",
+                    "draft_approval_required": false,
+                    "deadline": null
+                }
+            }
+        }
+    },
+    {
+        "campaign_key": "SIM-002",
+        "platform": "SIMULATED",
+        "title": "Gaming Content Campaign",
+        "campaign_url": "SIMULATED://campaign/SIM-002",
+        "details": {
+            "campaign_type": "clipping",
+            "category": "gaming",
+            "source_material_available": true,
+            "source_material_reference": "SIMULATED://gaming-content",
+            "supported_platforms": [
+                "TikTok",
+                "YouTube Shorts"
+            ],
+            "brief_available": true,
+            "requirements": {
+                "output": {
+                    "aspect_ratio": "9:16",
+                    "min_duration_seconds": 20,
+                    "max_duration_seconds": 45,
+                    "resolution": "1080x1920",
+                    "max_clips_per_source": 3
+                },
+                "editing": {
+                    "style": "energetic",
+                    "captions_required": true,
+                    "hook_required": true,
+                    "cta_required": true,
+                    "required_text": [
+                        "Follow for more gaming highlights"
+                    ],
+                    "prohibited_content": [
+                        "Unlicensed third-party music"
+                    ],
+                    "music_policy": "Use campaign-approved music only.",
+                    "required_effects": [
+                        "Highlight important gameplay moments"
+                    ]
+                },
+                "publishing": {
+                    "platforms": [
+                        "TikTok",
+                        "YouTube Shorts"
+                    ],
+                    "caption_required": true,
+                    "hashtags_required": true
+                },
+                "submission": {
+                    "method": "submission_link",
+                    "draft_approval_required": true,
+                    "deadline": null
+                }
+            }
+        }
+    },
+    {
+        "campaign_key": "SIM-003",
+        "platform": "SIMULATED",
+        "title": "Incomplete Content Campaign",
+        "campaign_url": "SIMULATED://campaign/SIM-003",
+        "details": {
+            "campaign_type": "clipping",
+            "category": "entertainment",
+            "source_material_available": false,
+            "supported_platforms": [],
+            "brief_available": false
+        }
+    }
+]
