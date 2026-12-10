@@ -3,9 +3,36 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.production_coordinates_store import ProductionCoordinatesStore
 from agents.campaign_analyst.agent import CampaignAnalyst
+
+
+class FakeMediaAnalyzer:
+
+    def analyze(self, **settings):
+        duration = settings["min_duration_seconds"]
+        return {
+            "status": "completed",
+            "reason": None,
+            "source": {"duration_seconds": 60},
+            "transcription": {"text": "Test transcript"},
+            "recommendation_count": 1,
+            "recommendations": [{
+                "start_seconds": 1,
+                "end_seconds": 1 + duration,
+                "duration_seconds": duration,
+                "transcript": "Test transcript",
+                "score": 50,
+                "reasons": ["Test recommendation"],
+                "visual_evidence": [],
+                "visual_analysis_status": "frames_extracted_not_interpreted"
+            }],
+            "review_item_count": 0,
+            "review_items": [],
+            "research_method": "test_media_analyzer"
+        }
 
 
 def main():
@@ -22,18 +49,21 @@ def main():
     complete = source_campaigns[0]
     incomplete = source_campaigns[2]
 
-    database_folder = Path("data/database").resolve()
-
     with TemporaryDirectory(
-        prefix="analyst_test_",
-        dir=database_folder
+        prefix="analyst_test_"
     ) as temp_dir:
 
-        database = Path(temp_dir) / "test.sqlite3"
+        temp_path = Path(temp_dir).resolve()
+        database = (temp_path / "test.sqlite3").resolve()
+        source_video = temp_path / "test-source.mp4"
+        source_video.write_bytes(b"synthetic test source")
 
-        system = CampaignCoordinator(database)
+        create_new_database(database)
+
+        system = CampaignCoordinator(DatabaseConnections(database))
 
         analyst = CampaignAnalyst(system)
+        analyst.analyze_source = FakeMediaAnalyzer().analyze
         analyst.register()
 
         # Register complete campaign.
@@ -58,7 +88,7 @@ def main():
 
         print("STEP 1: Two campaigns registered.")
 
-        store = ProductionCoordinatesStore(database)
+        store = ProductionCoordinatesStore(system.database_connections)
 
         # Analyze complete campaign.
 
@@ -67,7 +97,8 @@ def main():
         assert active["campaign_key"] == "SIM-001"
 
         task_id = analyst.submit_analysis_task(
-            active["campaign_id"]
+            active["campaign_id"],
+            source_path=source_video
         )
 
         result = system.run_agent_task(
@@ -80,6 +111,8 @@ def main():
         report = result["result"]
 
         assert report["status"] == "ready_for_production"
+        assert report["requirements_status"] == "ready_for_production"
+        assert report["media_analysis_status"] == "completed"
 
         saved = store.get_current(active["campaign_id"])
 
@@ -99,7 +132,8 @@ def main():
         assert active["campaign_key"] == "SIM-003"
 
         task_id = analyst.submit_analysis_task(
-            active["campaign_id"]
+            active["campaign_id"],
+            source_path=source_video
         )
 
         result = system.run_agent_task(
@@ -112,6 +146,8 @@ def main():
         report = result["result"]
 
         assert report["status"] == "needs_review"
+        assert report["requirements_status"] == "needs_review"
+        assert report["media_analysis_status"] == "not_run"
 
         print("PASS: Incomplete campaign identified.")
 
