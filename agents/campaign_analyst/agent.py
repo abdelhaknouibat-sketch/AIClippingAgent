@@ -1,3 +1,4 @@
+import math
 from typing import Any
 
 from core.orchestration.campaign_coordinator import CampaignCoordinator
@@ -476,3 +477,53 @@ class CampaignAnalyst:
         }
 
         return coordinates
+
+    @staticmethod
+    def _validate_settings(
+        min_duration_seconds,
+        max_duration_seconds,
+        max_clips,
+        max_gap_seconds,
+    ):
+
+        for value, name in [
+            (min_duration_seconds, "Minimum duration"),
+            (max_duration_seconds, "Maximum duration"),
+            (max_gap_seconds, "Maximum speech gap"),
+        ]:
+
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or (
+                    isinstance(value, float)
+                    and not math.isfinite(value)
+                )
+                or value < 0
+            ):
+
+                raise ValueError(
+                    f"{name} must be a valid non-negative number."
+                )
+
+        if min_duration_seconds <= 0:
+
+            raise ValueError(
+                "Minimum duration must be positive."
+            )
+
+        if max_duration_seconds < min_duration_seconds:
+
+            raise ValueError(
+                "Maximum duration cannot be below minimum duration."
+            )
+
+        if (
+            isinstance(max_clips, bool)
+            or not isinstance(max_clips, int)
+            or max_clips <= 0
+        ):
+
+            raise ValueError(
+                "Maximum clips must be a positive integer."
+            )
