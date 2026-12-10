@@ -1,6 +1,8 @@
 import math
 from typing import Any
 
+from collections.abc import Mapping
+
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.production_coordinates_store import ProductionCoordinatesStore
 
@@ -527,3 +529,73 @@ class CampaignAnalyst:
             raise ValueError(
                 "Maximum clips must be a positive integer."
             )
+
+    @staticmethod
+    def _normalize_segments(transcription):
+
+        if not isinstance(transcription, Mapping):
+            raise ValueError("transcription must be a mapping.")
+
+        normalized = []
+
+        if "segments" not in transcription:
+            return normalized
+
+        try:
+            segments = iter(transcription["segments"])
+        except TypeError as error:
+            raise ValueError("segments must be iterable.") from error
+
+        for item in segments:
+
+            if not isinstance(item, Mapping):
+                continue
+
+            start = item.get("start_ms")
+            end = item.get("end_ms")
+            text = item.get("text", "")
+
+            if (
+                isinstance(start, bool)
+                or not isinstance(start, (int, float))
+                or isinstance(end, bool)
+                or not isinstance(end, (int, float))
+            ):
+
+                continue
+
+            if (
+                isinstance(start, float)
+                and not math.isfinite(start)
+            ) or (
+                isinstance(end, float)
+                and not math.isfinite(end)
+            ):
+
+                continue
+
+            if start < 0 or end <= start:
+                continue
+
+            if not isinstance(text, str):
+                continue
+
+            text = text.strip()
+
+            if not text:
+                continue
+
+            normalized.append({
+
+                "start_seconds": start / 1000,
+
+                "end_seconds": end / 1000,
+
+                "text": text
+
+            })
+
+        return sorted(
+            normalized,
+            key=lambda item: item["start_seconds"]
+        )
