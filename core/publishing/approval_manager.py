@@ -1,31 +1,21 @@
 import json
-import sqlite3
 import uuid
 
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+
+from core.database.connection import DatabaseConnections
 
 
 class ApprovalManager:
 
-    def __init__(self, db_path=None):
+    def __init__(self, database_connections: DatabaseConnections):
 
-        project_root = Path(__file__).resolve().parents[2]
+        if not isinstance(database_connections, DatabaseConnections):
+            raise TypeError("database_connections must be a DatabaseConnections factory.")
 
-        if db_path is None:
-            db_path = (
-                project_root
-                / "data"
-                / "database"
-                / "agent_tasks.sqlite3"
-            )
-
-        self.db_path = Path(db_path).resolve()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        self._initialize_database()
+        self.database_connections = database_connections
+        self.db_path = database_connections.path
 
     @staticmethod
     def _now():
@@ -33,74 +23,6 @@ class ApprovalManager:
         return datetime.now(timezone.utc).isoformat(
             timespec="seconds"
         )
-
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-
-        connection = sqlite3.connect(
-            str(self.db_path),
-            timeout=15
-        )
-
-        connection.row_factory = sqlite3.Row
-
-        try:
-
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("PRAGMA busy_timeout = 15000")
-            connection.execute("BEGIN IMMEDIATE")
-
-            yield connection
-
-            connection.commit()
-
-        except Exception:
-
-            connection.rollback()
-            raise
-
-        finally:
-
-            connection.close()
-
-    def _initialize_database(self):
-
-        with self._connection() as connection:
-
-            connection.execute("""
-
-                CREATE TABLE IF NOT EXISTS content_approvals (
-
-                    approval_id TEXT PRIMARY KEY,
-
-                    campaign_id TEXT NOT NULL,
-
-                    coordinates_version INTEGER NOT NULL,
-
-                    report_json TEXT NOT NULL,
-
-                    status TEXT NOT NULL CHECK (
-                        status IN (
-                            'pending',
-                            'approved',
-                            'rejected'
-                        )
-                    ),
-
-                    reviewer TEXT,
-
-                    decision_notes TEXT,
-
-                    created_at TEXT NOT NULL,
-
-                    updated_at TEXT NOT NULL,
-
-                    FOREIGN KEY (campaign_id)
-                        REFERENCES campaign_queue_items(campaign_id)
-
-                )
-
-            """)
 
     def request_review(
         self,
@@ -157,7 +79,7 @@ class ApprovalManager:
         approval_id = str(uuid.uuid4())
         now = self._now()
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             campaign = connection.execute("""
 
@@ -239,7 +161,7 @@ class ApprovalManager:
         if not isinstance(reviewer, str) or not reviewer.strip():
             raise ValueError("Reviewer identification is required.")
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             row = self._get_row(connection, approval_id)
 
@@ -280,7 +202,7 @@ class ApprovalManager:
         if not isinstance(notes, str) or not notes.strip():
             raise ValueError("Rejection reason is required.")
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             row = self._get_row(connection, approval_id)
 
@@ -315,7 +237,7 @@ class ApprovalManager:
 
     def get_review(self, approval_id):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             row = self._get_row(connection, approval_id)
 
@@ -329,7 +251,7 @@ class ApprovalManager:
 
     def get_latest_review(self, campaign_id):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             row = connection.execute("""
 

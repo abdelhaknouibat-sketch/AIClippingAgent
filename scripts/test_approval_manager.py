@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.publishing.approval_manager import ApprovalManager
 
@@ -18,16 +19,15 @@ def main():
             "Test finished video is missing."
         )
 
-    database_folder = Path("data/database").resolve()
-
     with TemporaryDirectory(
-        prefix="approval_test_",
-        dir=database_folder
+        prefix="approval_test_"
     ) as temp_dir:
 
-        database = Path(temp_dir) / "test.sqlite3"
+        database = (Path(temp_dir) / "test.sqlite3").resolve()
 
-        system = CampaignCoordinator(database)
+        create_new_database(database)
+
+        system = CampaignCoordinator(DatabaseConnections(database))
 
         # Create and activate a campaign.
 
@@ -41,7 +41,7 @@ def main():
 
         campaign_id = campaign["campaign_id"]
 
-        manager = ApprovalManager(database)
+        manager = ApprovalManager(system.database_connections)
 
         print("STEP 1: Campaign activated.")
 
@@ -112,7 +112,7 @@ def main():
 
         # STEP 4: Verify persistence.
 
-        reopened_manager = ApprovalManager(database)
+        reopened_manager = ApprovalManager(system.database_connections)
 
         saved_review = reopened_manager.get_review(
             approval_id

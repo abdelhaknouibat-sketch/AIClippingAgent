@@ -1,8 +1,6 @@
-import sqlite3
-
-from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+
+from core.database.connection import DatabaseConnections
 
 
 class WorkflowManager:
@@ -15,8 +13,8 @@ class WorkflowManager:
         ],
 
         "analysis": [
-            "production",
             "needs_review",
+            "production",
             "failed"
         ],
 
@@ -67,27 +65,13 @@ class WorkflowManager:
 
     }
 
-    def __init__(self, db_path=None):
+    def __init__(self, database_connections: DatabaseConnections):
 
-        project_root = Path(__file__).resolve().parents[2]
+        if not isinstance(database_connections, DatabaseConnections):
+            raise TypeError("database_connections must be a DatabaseConnections factory.")
 
-        if db_path is None:
-
-            db_path = (
-                project_root
-                / "data"
-                / "database"
-                / "agent_tasks.sqlite3"
-            )
-
-        self.db_path = Path(db_path).resolve()
-
-        self.db_path.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        self._initialize_database()
+        self.database_connections = database_connections
+        self.db_path = database_connections.path
 
     @staticmethod
     def _now():
@@ -96,94 +80,9 @@ class WorkflowManager:
             timespec="seconds"
         )
 
-    @contextmanager
-    def _connection(self):
-
-        connection = sqlite3.connect(
-            str(self.db_path),
-            timeout=15
-        )
-
-        connection.row_factory = sqlite3.Row
-
-        try:
-
-            connection.execute(
-                "PRAGMA foreign_keys = ON"
-            )
-
-            connection.execute(
-                "PRAGMA busy_timeout = 15000"
-            )
-
-            connection.execute("BEGIN IMMEDIATE")
-
-            yield connection
-
-            connection.commit()
-
-        except Exception:
-
-            connection.rollback()
-            raise
-
-        finally:
-
-            connection.close()
-
-    def _initialize_database(self):
-
-        with self._connection() as connection:
-
-            connection.execute("""
-
-                CREATE TABLE IF NOT EXISTS campaign_workflows (
-
-                    campaign_id TEXT PRIMARY KEY,
-
-                    stage TEXT NOT NULL,
-
-                    revision INTEGER NOT NULL DEFAULT 1,
-
-                    updated_at TEXT NOT NULL,
-
-                    notes TEXT,
-
-                    FOREIGN KEY (campaign_id)
-                        REFERENCES campaign_queue_items(campaign_id)
-
-                )
-
-            """)
-
-            connection.execute("""
-
-                CREATE TABLE IF NOT EXISTS campaign_workflow_events (
-
-                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-
-                    campaign_id TEXT NOT NULL,
-
-                    previous_stage TEXT,
-
-                    new_stage TEXT NOT NULL,
-
-                    actor TEXT NOT NULL,
-
-                    reason TEXT,
-
-                    created_at TEXT NOT NULL,
-
-                    FOREIGN KEY (campaign_id)
-                        REFERENCES campaign_queue_items(campaign_id)
-
-                )
-
-            """)
-
     def register_campaign(self, campaign_id):
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             campaign = connection.execute("""
 
@@ -298,7 +197,7 @@ class WorkflowManager:
                 "Transition actor is required."
             )
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             workflow = connection.execute("""
 
@@ -438,7 +337,7 @@ class WorkflowManager:
 
     def get_workflow(self, campaign_id):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             row = connection.execute("""
 
@@ -454,7 +353,7 @@ class WorkflowManager:
 
     def get_history(self, campaign_id):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             rows = connection.execute("""
 
@@ -475,7 +374,7 @@ class WorkflowManager:
 
     def list_workflows(self):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             rows = connection.execute("""
 

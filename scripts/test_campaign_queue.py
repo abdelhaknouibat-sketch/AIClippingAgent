@@ -1,23 +1,24 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.tasks.campaign_queue import CampaignQueue
 
 
 def main():
 
-    database_folder = Path("data/database").resolve()
-
     print("\n=== CAMPAIGN QUEUE SYSTEM TEST ===\n")
 
     with TemporaryDirectory(
-        prefix="queue_test_",
-        dir=database_folder
+        prefix="queue_test_"
     ) as temp_dir:
 
-        database_path = Path(temp_dir) / "test.sqlite3"
+        database_path = (Path(temp_dir) / "test.sqlite3").resolve()
 
-        queue = CampaignQueue(database_path)
+        create_new_database(database_path)
+
+        connections = DatabaseConnections(database_path)
+        queue = CampaignQueue(connections)
 
         # 1. Add five simulated campaigns
 

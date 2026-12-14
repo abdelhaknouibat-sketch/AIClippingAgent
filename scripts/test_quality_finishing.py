@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.production_coordinates_store import ProductionCoordinatesStore
 from core.media.video_inspector import VideoInspector
@@ -18,16 +19,15 @@ def main():
 
     assert source.is_file()
 
-    database_folder = Path("data/database").resolve()
-
     with TemporaryDirectory(
-        prefix="quality_finishing_",
-        dir=database_folder
+        prefix="quality_finishing_"
     ) as temp_dir:
 
-        database = Path(temp_dir) / "test.sqlite3"
+        database = (Path(temp_dir) / "test.sqlite3").resolve()
 
-        system = CampaignCoordinator(database)
+        create_new_database(database)
+
+        system = CampaignCoordinator(DatabaseConnections(database))
 
         # Register campaign.
 
@@ -104,7 +104,7 @@ def main():
 
         }
 
-        store = ProductionCoordinatesStore(database)
+        store = ProductionCoordinatesStore(system.database_connections)
 
         store.save(campaign_id, coordinates)
 

@@ -2,8 +2,52 @@ import json
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+from core.database import DatabaseConnections, create_new_database
+from core.media.whisper_transcriber import WhisperTranscriber
 from core.orchestration.campaign_pipeline import CampaignPipelineRunner
+
+
+class FakeMediaAnalyzer:
+
+    def analyze(self, **kwargs):
+        return {
+            "status": "completed",
+            "source": {"duration_seconds": 20},
+            "transcription": {"text": "Integration test clip"},
+            "recommendation_count": 1,
+            "recommendations": [{
+                "start_seconds": 1.0,
+                "end_seconds": 5.0,
+                "duration_seconds": 4.0,
+                "transcript": "Integration test clip",
+                "score": 50,
+                "reasons": ["Deterministic integration test"],
+                "visual_evidence": [],
+                "visual_analysis_status": "frames_extracted_not_interpreted"
+            }],
+            "review_item_count": 0,
+            "review_items": [],
+            "reason": None,
+            "research_method": "integration_test"
+        }
+
+
+class EmptyFakeMediaAnalyzer:
+
+    def analyze(self, **kwargs):
+        return {
+            "status": "completed",
+            "source": {"duration_seconds": 20},
+            "transcription": {"text": ""},
+            "recommendation_count": 0,
+            "recommendations": [],
+            "review_item_count": 0,
+            "review_items": [],
+            "reason": None,
+            "research_method": "empty_recommendation_test"
+        }
 
 
 def main():
@@ -68,13 +112,14 @@ def main():
     })
 
     with TemporaryDirectory(
-        prefix="full_pipeline_",
-        dir="data/database"
+        prefix="full_pipeline_"
     ) as temp_dir:
 
-        temp_path = Path(temp_dir)
+        temp_path = Path(temp_dir).resolve()
 
-        database = temp_path / "test.sqlite3"
+        database = (temp_path / "test.sqlite3").resolve()
+
+        create_new_database(database)
 
         campaign_file = temp_path / "campaigns.json"
 
@@ -96,7 +141,27 @@ def main():
 
         print("\nSTEP 1: INITIALIZING SYSTEM")
 
-        runner = CampaignPipelineRunner(database)
+        transcriber = WhisperTranscriber(
+            output_dir=temp_path / "media" / "output" / "transcriptions"
+        )
+        with patch(
+            "agents.campaign_analyst.agent.WhisperTranscriber",
+            return_value=transcriber,
+        ):
+            runner = CampaignPipelineRunner(DatabaseConnections(database))
+
+        # Keep every agent-generated artifact within this fixture directory.
+        runner.analyst.analyzer.audio_output_dir = (
+            temp_path / "media" / "output" / "audio"
+        )
+        runner.analyst.analyzer.frames_output_dir = (
+            temp_path / "media" / "output" / "frames"
+        )
+        runner.producer.project_root = temp_path
+        runner.quality.project_root = temp_path
+        runner.quality.finisher.text_temp_dir = (
+            temp_path / "media" / "processing" / "text_overlays"
+        )
 
         assert len(runner.coordinator.orchestrator.list_agents()) == 6
 
@@ -136,19 +201,11 @@ def main():
 
         print("\nSTEP 4: AUTOMATED PRODUCTION")
 
+        runner.analyst.analyze_source = FakeMediaAnalyzer().analyze
+
         production = runner.process_active_campaign(
-
             source_path=source_video,
-
-            segments=[
-                {
-                    "start_seconds": 1,
-                    "duration_seconds": 4
-                }
-            ],
-
             source_authorized=True
-
         )
 
         assert production["status"] == "awaiting_approval"
@@ -324,6 +381,44 @@ def main():
         print("PASS: First campaign completed.")
 
         print("PASS: Second campaign automatically activated.")
+
+        # =====================================
+        # EMPTY RECOMMENDATIONS FAILURE TEST
+        # =====================================
+
+        print("\\nSTEP 11: EMPTY RECOMMENDATIONS")
+
+        runner.analyst.analyze_source = EmptyFakeMediaAnalyzer().analyze
+
+        empty_result = runner.process_active_campaign(
+            source_path=source_video,
+            source_authorized=True
+        )
+
+        assert empty_result["status"] == "needs_review"
+
+        coordinates = runner.coordinates.get_current(
+            next_campaign["campaign_id"]
+        )["coordinates"]
+
+        assert coordinates["analysis"]["recommendations"] == []
+
+        second_active = runner.coordinator.get_active_campaign()
+
+        assert second_active["campaign_id"] == next_campaign["campaign_id"]
+
+        assert second_active["status"] == "paused"
+
+        second_workflow = runner.workflow.get_workflow(
+            next_campaign["campaign_id"]
+        )
+
+        assert second_workflow["stage"] == "needs_review"
+
+        print("PASS: Empty recommendations sent to manual review.")
+        print("PASS: Campaign paused and execution lock retained.")
+        print("PASS: Production was not started.")
+
 
         # =====================================
         # FINAL RESULTS

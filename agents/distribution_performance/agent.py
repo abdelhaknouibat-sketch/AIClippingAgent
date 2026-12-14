@@ -18,15 +18,15 @@ class SocialPublisher:
         self.coordinator = coordinator
 
         self.coordinates_store = ProductionCoordinatesStore(
-            coordinator.db_path
+            coordinator.database_connections
         )
 
         self.approval_manager = ApprovalManager(
-            coordinator.db_path
+            coordinator.database_connections
         )
 
         self.publishing_manager = PublishingManager(
-            coordinator.db_path
+            coordinator.database_connections
         )
 
     def register(self):

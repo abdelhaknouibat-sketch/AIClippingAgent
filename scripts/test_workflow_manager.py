@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.orchestration.workflow_manager import WorkflowManager
 
@@ -9,18 +10,17 @@ def main():
 
     print("\n=== WORKFLOW MANAGER TEST ===\n")
 
-    database_folder = Path("data/database").resolve()
-
     with TemporaryDirectory(
-        prefix="workflow_test_",
-        dir=database_folder
+        prefix="workflow_test_"
     ) as temp_dir:
 
-        database = Path(temp_dir) / "test.sqlite3"
+        database = (Path(temp_dir) / "test.sqlite3").resolve()
 
-        system = CampaignCoordinator(database)
+        create_new_database(database)
 
-        workflow = WorkflowManager(database)
+        system = CampaignCoordinator(DatabaseConnections(database))
+
+        workflow = WorkflowManager(system.database_connections)
 
         # Create two campaigns.
 
@@ -124,7 +124,7 @@ def main():
 
         # Verify database reconnection.
 
-        reopened = WorkflowManager(database)
+        reopened = WorkflowManager(system.database_connections)
 
         saved = reopened.get_workflow(first_id)
 
@@ -158,10 +158,7 @@ def main():
             actor="integration_test"
         )
 
-        assert (
-            workflow.get_workflow(second_id)["stage"]
-            == "analysis"
-        )
+        assert workflow.get_workflow(second_id)["stage"] == "analysis"
 
         print("PASS: Second campaign activated in order.")
 

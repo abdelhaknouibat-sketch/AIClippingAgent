@@ -21,7 +21,7 @@ class QualityInspector:
         self.coordinator = coordinator
 
         self.store = ProductionCoordinatesStore(
-            coordinator.db_path
+            coordinator.database_connections
         )
 
         self.inspector = VideoInspector()

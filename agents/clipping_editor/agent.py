@@ -1,8 +1,11 @@
+import hashlib
+import os
 import re
+import tempfile
 import uuid
 
 from pathlib import Path
-from math import gcd
+from math import gcd, isfinite
 
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.production_coordinates_store import ProductionCoordinatesStore
@@ -18,7 +21,7 @@ class VideoProducer:
         self.coordinator = coordinator
 
         self.store = ProductionCoordinatesStore(
-            coordinator.db_path
+            coordinator.database_connections
         )
 
         self.editor = VideoEditor()
@@ -40,9 +43,9 @@ class VideoProducer:
         self,
         campaign_id,
         source_path,
-        segments,
         source_authorized,
-        output_dir=None
+        output_dir=None,
+        expected_coordinates_version=None,
     ):
 
         return self.coordinator.submit_agent_task(
@@ -59,9 +62,11 @@ class VideoProducer:
 
                 "source_path": str(source_path),
 
-                "segments": segments,
-
                 "source_authorized": source_authorized,
+
+                "expected_coordinates_version": (
+                    expected_coordinates_version
+                ),
 
                 "output_dir": (
                     str(output_dir)
@@ -167,6 +172,54 @@ class VideoProducer:
                 "Resolution does not match campaign aspect ratio."
             )
 
+    @staticmethod
+    def _fingerprint_source(source_path):
+
+        path = Path(source_path).expanduser().resolve()
+        digest = hashlib.sha256()
+        size_bytes = 0
+
+        with path.open("rb") as source_file:
+            while True:
+                chunk = source_file.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                size_bytes += len(chunk)
+
+        return {
+            "path": str(path),
+            "sha256": digest.hexdigest(),
+            "size_bytes": size_bytes,
+        }
+
+    @staticmethod
+    def _copy_source_snapshot(source_path, snapshot_path):
+
+        digest = hashlib.sha256()
+        size_bytes = 0
+
+        with Path(source_path).open("rb") as source_file:
+            with Path(snapshot_path).open("xb") as snapshot_file:
+                while True:
+                    chunk = source_file.read(1024 * 1024)
+                    if not chunk:
+                        break
+
+                    written = snapshot_file.write(chunk)
+                    if written != len(chunk):
+                        raise OSError("Incomplete write while staging source video.")
+
+                    digest.update(chunk)
+                    size_bytes += written
+
+                snapshot_file.flush()
+
+        return {
+            "sha256": digest.hexdigest(),
+            "size_bytes": size_bytes,
+        }
+
     def handle_production_task(self, payload):
 
         campaign_id = payload.get("campaign_id")
@@ -200,6 +253,18 @@ class VideoProducer:
                 "Source authorization must be confirmed."
             )
 
+        expected_coordinates_version = payload.get(
+            "expected_coordinates_version"
+        )
+        if (
+            not isinstance(expected_coordinates_version, int)
+            or isinstance(expected_coordinates_version, bool)
+            or expected_coordinates_version < 1
+        ):
+            raise ValueError(
+                "A valid expected Production Coordinates version is required."
+            )
+
         # Retrieve the campaign's coordinates.
 
         saved = self.store.get_current(campaign_id)
@@ -210,9 +275,34 @@ class VideoProducer:
                 "Production Coordinates not found."
             )
 
+        if (
+            saved.get("campaign_id") != campaign_id
+            or saved.get("version_verified") is not True
+            or saved.get("version") != expected_coordinates_version
+        ):
+            raise RuntimeError(
+                "Saved Production Coordinates do not match the approved version."
+            )
+
         coordinates = saved["coordinates"]
 
-        if coordinates["analysis"]["status"] != "ready_for_production":
+        if (
+            coordinates.get("campaign", {}).get("campaign_id") != campaign_id
+            or coordinates.get("coordinates_version")
+            != expected_coordinates_version
+        ):
+            raise RuntimeError(
+                "Production Coordinates identity or version is inconsistent."
+            )
+
+        analysis = coordinates["analysis"]
+
+        if (
+            analysis.get("status") != "ready_for_production"
+            or analysis.get("requirements_status")
+            != "ready_for_production"
+            or analysis.get("media_analysis_status") != "completed"
+        ):
 
             raise RuntimeError(
                 "Campaign is not approved for production."
@@ -236,6 +326,44 @@ class VideoProducer:
                 f"Source video not found: {source}"
             )
 
+        source_identity = analysis.get("source_identity")
+        if not isinstance(source_identity, dict):
+            raise RuntimeError(
+                "Production Coordinates do not contain a verified source identity."
+            )
+
+        try:
+            recorded_source_path = Path(
+                source_identity["path"]
+            ).expanduser().resolve()
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+            raise RuntimeError(
+                "Production Coordinates contain an invalid source identity path."
+            ) from error
+
+        if os.path.normcase(str(recorded_source_path)) != os.path.normcase(
+            str(source)
+        ):
+            raise RuntimeError(
+                "The production source path differs from the analyzed source."
+            )
+
+        try:
+            current_source_identity = self._fingerprint_source(source)
+        except OSError as error:
+            raise RuntimeError(
+                "The analyzed source video is no longer readable."
+            ) from error
+
+        if (
+            current_source_identity["sha256"] != source_identity.get("sha256")
+            or current_source_identity["size_bytes"]
+            != source_identity.get("size_bytes")
+        ):
+            raise RuntimeError(
+                "The source video changed after Campaign Analyst analysis."
+            )
+
         # Read production specifications.
 
         output = coordinates["output"]
@@ -256,18 +384,32 @@ class VideoProducer:
 
         maximum_clips = output["max_clips_per_source"]
 
-        segments = payload.get("segments")
+        source_analysis = analysis.get("source_analysis")
+        source_duration = (
+            source_analysis.get("duration_seconds")
+            if isinstance(source_analysis, dict)
+            else None
+        )
+        if (
+            isinstance(source_duration, bool)
+            or not isinstance(source_duration, (int, float))
+            or not isfinite(source_duration)
+            or source_duration <= 0
+        ):
+            raise ValueError(
+                "Production Coordinates contain no valid inspected source duration."
+            )
+
+        segments = coordinates["analysis"].get("recommendations")
 
         if not isinstance(segments, list) or not segments:
-
             raise ValueError(
-                "At least one video segment is required."
+                "Production Coordinates contain no clip recommendations."
             )
 
         if len(segments) > maximum_clips:
-
             raise ValueError(
-                "Number of requested clips exceeds campaign limits."
+                "Number of recommended clips exceeds campaign limits."
             )
 
         # Validate every segment before editing.
@@ -282,6 +424,8 @@ class VideoProducer:
             if (
                 isinstance(start, bool)
                 or not isinstance(start, (int, float))
+                or not isfinite(start)
+                or start < 0
             ):
 
                 raise ValueError(
@@ -291,6 +435,7 @@ class VideoProducer:
             if (
                 isinstance(duration, bool)
                 or not isinstance(duration, (int, float))
+                or not isfinite(duration)
             ):
 
                 raise ValueError(
@@ -301,6 +446,11 @@ class VideoProducer:
 
                 raise ValueError(
                     f"Clip {index} violates campaign duration limits."
+                )
+
+            if start + duration > source_duration:
+                raise ValueError(
+                    f"Clip {index} ends beyond the inspected source duration."
                 )
 
             validated_segments.append({
@@ -338,55 +488,103 @@ class VideoProducer:
             exist_ok=True
         )
 
-        # Produce clips.
-
+        # Render from a private snapshot so external changes to the source
+        # cannot affect clips while the production task is running.
         generated_clips = []
-
-        for index, segment in enumerate(
-            validated_segments,
-            start=1
-        ):
-
-            output_path = (
-                output_dir
-                / f"clip_{index:03d}.mp4"
+        try:
+            staging_directory = tempfile.TemporaryDirectory(
+                prefix="ai_clipping_source_"
             )
+        except OSError as error:
+            raise RuntimeError(
+                "Could not allocate temporary storage for the private source snapshot."
+            ) from error
 
-            result = self.editor.create_clip(
+        with staging_directory as staging_dir:
+            staged_source = Path(staging_dir) / source.name
+            try:
+                staged_identity = self._copy_source_snapshot(
+                    source,
+                    staged_source
+                )
+            except OSError as error:
+                raise RuntimeError(
+                    "Could not create the private source snapshot; verify that "
+                    "temporary storage has enough free space and is writable."
+                ) from error
 
-                source_path=source,
-
-                output_path=output_path,
-
-                start_seconds=segment["start_seconds"],
-
-                duration_seconds=segment["duration_seconds"],
-
-                width=width,
-
-                height=height
-
-            )
-
-            generated_clips.append({
-
-                "clip_number": index,
-
-                "output_path": result["output_path"],
-
-                "duration_seconds": (
-                    result["video"]["duration_seconds"]
-                ),
-
-                "resolution": (
-                    result["video"]["video"]["resolution"]
-                ),
-
-                "has_audio": (
-                    result["video"]["has_audio"]
+            if (
+                staged_identity["sha256"] != source_identity.get("sha256")
+                or staged_identity["size_bytes"] != source_identity.get("size_bytes")
+            ):
+                raise RuntimeError(
+                    "The source video changed while its production snapshot was created."
                 )
 
-            })
+            for index, segment in enumerate(validated_segments, start=1):
+                output_path = output_dir / f"clip_{index:03d}.mp4"
+                result = self.editor.create_clip(
+                    source_path=staged_source,
+                    output_path=output_path,
+                    start_seconds=segment["start_seconds"],
+                    duration_seconds=segment["duration_seconds"],
+                    width=width,
+                    height=height
+                )
+
+                if not isinstance(result, dict):
+                    raise RuntimeError(
+                        f"Video Editor returned a malformed result for clip {index}."
+                    )
+                result_path = result.get("output_path")
+                if (
+                    not isinstance(result_path, (str, os.PathLike))
+                    or not str(result_path).strip()
+                ):
+                    raise RuntimeError(
+                        f"Video Editor returned no valid output_path for clip {index}."
+                    )
+
+                video = result.get("video")
+                if not isinstance(video, dict):
+                    raise RuntimeError(
+                        f"Video Editor returned no video metadata for clip {index}."
+                    )
+
+                duration = video.get("duration_seconds")
+                if (
+                    isinstance(duration, bool)
+                    or not isinstance(duration, (int, float))
+                    or not isfinite(duration)
+                ):
+                    raise RuntimeError(
+                        f"Video Editor returned an invalid video.duration_seconds for clip {index}."
+                    )
+
+                video_stream = video.get("video") if isinstance(video, dict) else None
+                if not isinstance(video_stream, dict):
+                    raise RuntimeError(
+                        f"Video Editor returned no video.video metadata for clip {index}."
+                    )
+                resolution = video_stream.get("resolution")
+                if not isinstance(resolution, str) or not resolution.strip():
+                    raise RuntimeError(
+                        f"Video Editor returned an invalid video.video.resolution for clip {index}."
+                    )
+
+                has_audio = video.get("has_audio")
+                if not isinstance(has_audio, bool):
+                    raise RuntimeError(
+                        f"Video Editor returned an invalid video.has_audio for clip {index}."
+                    )
+
+                generated_clips.append({
+                    "clip_number": index,
+                    "output_path": str(result_path),
+                    "duration_seconds": duration,
+                    "resolution": resolution,
+                    "has_audio": has_audio
+                })
 
         print(
             f"\n[VIDEO PRODUCER] "

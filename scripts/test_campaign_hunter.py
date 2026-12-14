@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from agents.campaign_hunter.agent import CampaignHunter
 
@@ -9,20 +10,19 @@ def main():
 
     print("\n=== CAMPAIGN HUNTER TEST ===\n")
 
-    database_folder = Path("data/database").resolve()
-
     source_file = Path(
         "sample_data/simulated_campaigns/campaigns.json"
     ).resolve()
 
     with TemporaryDirectory(
-        prefix="hunter_test_",
-        dir=database_folder
+        prefix="hunter_test_"
     ) as temp_dir:
 
-        database = Path(temp_dir) / "test.sqlite3"
+        database = (Path(temp_dir) / "test.sqlite3").resolve()
 
-        system = CampaignCoordinator(database)
+        create_new_database(database)
+
+        system = CampaignCoordinator(DatabaseConnections(database))
 
         # STEP 1: Activate an existing campaign.
 

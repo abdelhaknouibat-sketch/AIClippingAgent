@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.publishing.approval_manager import ApprovalManager
 from core.publishing.publishing_manager import PublishingManager
@@ -20,21 +21,20 @@ def main():
 
     print("\n=== SYSTEM MANAGER TEST ===\n")
 
-    database_folder = Path("data/database").resolve()
-
     with TemporaryDirectory(
-        prefix="system_manager_test_",
-        dir=database_folder
+        prefix="system_manager_test_"
     ) as temp_dir:
 
-        database = Path(temp_dir) / "test.sqlite3"
+        database = (Path(temp_dir) / "test.sqlite3").resolve()
 
-        system = CampaignCoordinator(database)
+        create_new_database(database)
+
+        system = CampaignCoordinator(DatabaseConnections(database))
 
         # STEP 1: Prepare monitoring tables.
 
-        ApprovalManager(database)
-        PublishingManager(database)
+        ApprovalManager(system.database_connections)
+        PublishingManager(system.database_connections)
 
         print("STEP 1: Monitoring database prepared.")
 
@@ -122,7 +122,7 @@ def main():
 
         # STEP 9: Verify report persistence.
 
-        reopened_monitor = SystemMonitor(database)
+        reopened_monitor = SystemMonitor(system.database_connections)
 
         saved_report = reopened_monitor.get_latest_report()
 

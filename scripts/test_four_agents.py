@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.media.video_inspector import VideoInspector
 
@@ -10,6 +11,32 @@ from agents.campaign_hunter.agent import CampaignHunter
 from agents.campaign_analyst.agent import CampaignAnalyst
 from agents.clipping_editor.agent import VideoProducer
 from agents.quality_inspector.agent import QualityInspector
+
+
+class FakeMediaAnalyzer:
+
+    def analyze(self, **settings):
+        duration = settings["min_duration_seconds"]
+        return {
+            "status": "completed",
+            "reason": None,
+            "source": {"duration_seconds": 60},
+            "transcription": {"text": "Integration test clip"},
+            "recommendation_count": 1,
+            "recommendations": [{
+                "start_seconds": 1,
+                "end_seconds": 1 + duration,
+                "duration_seconds": duration,
+                "transcript": "Integration test clip",
+                "score": 50,
+                "reasons": ["Test recommendation"],
+                "visual_evidence": [],
+                "visual_analysis_status": "frames_extracted_not_interpreted"
+            }],
+            "review_item_count": 0,
+            "review_items": [],
+            "research_method": "test_media_analyzer"
+        }
 
 
 def main():
@@ -55,13 +82,14 @@ def main():
     })
 
     with TemporaryDirectory(
-        prefix="four_agents_",
-        dir="data/database"
+        prefix="four_agents_"
     ) as temp_dir:
 
-        temp_path = Path(temp_dir)
+        temp_path = Path(temp_dir).resolve()
 
-        database = temp_path / "test.sqlite3"
+        database = (temp_path / "test.sqlite3").resolve()
+
+        create_new_database(database)
 
         campaign_file = temp_path / "campaigns.json"
 
@@ -72,7 +100,7 @@ def main():
 
             json.dump(campaigns, file, indent=4)
 
-        system = CampaignCoordinator(database)
+        system = CampaignCoordinator(DatabaseConnections(database))
 
         # AGENT 1
 
@@ -107,9 +135,13 @@ def main():
         print("\nSTEP 3: CAMPAIGN ANALYSIS")
 
         analyst = CampaignAnalyst(system)
+        analyst.analyze_source = FakeMediaAnalyzer().analyze
         analyst.register()
 
-        task_id = analyst.submit_analysis_task(campaign_id)
+        task_id = analyst.submit_analysis_task(
+            campaign_id,
+            source_path=source_video
+        )
 
         result = system.run_agent_task(
             campaign_id,
@@ -137,11 +169,6 @@ def main():
             campaign_id=campaign_id,
 
             source_path=source_video,
-
-            segments=[{
-                "start_seconds": 1,
-                "duration_seconds": 4
-            }],
 
             source_authorized=True,
 

@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.production_coordinates_store import ProductionCoordinatesStore
 from core.media.ffmpeg_manager import FFmpegManager
@@ -99,18 +100,17 @@ def main():
 
     print("\n=== QUALITY INSPECTOR TEST ===\n")
 
-    database_folder = Path("data/database").resolve()
-
     with TemporaryDirectory(
-        prefix="quality_test_",
-        dir=database_folder
+        prefix="quality_test_"
     ) as temp_dir:
 
-        temp_path = Path(temp_dir)
+        temp_path = Path(temp_dir).resolve()
 
-        database = temp_path / "test.sqlite3"
+        database = (temp_path / "test.sqlite3").resolve()
 
-        system = CampaignCoordinator(database)
+        create_new_database(database)
+
+        system = CampaignCoordinator(DatabaseConnections(database))
 
         manager = FFmpegManager()
 
@@ -132,7 +132,7 @@ def main():
 
         # Save its production coordinates.
 
-        store = ProductionCoordinatesStore(database)
+        store = ProductionCoordinatesStore(system.database_connections)
 
         coordinates = create_coordinates(campaign)
 

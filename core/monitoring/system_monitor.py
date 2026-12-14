@@ -1,35 +1,20 @@
 import json
-import sqlite3
 import uuid
 
-from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Iterator
+
+from core.database.connection import DatabaseConnections
 
 
 class SystemMonitor:
 
-    def __init__(self, db_path=None):
+    def __init__(self, database_connections: DatabaseConnections):
 
-        project_root = Path(__file__).resolve().parents[2]
+        if not isinstance(database_connections, DatabaseConnections):
+            raise TypeError("database_connections must be a DatabaseConnections factory.")
 
-        if db_path is None:
-            db_path = (
-                project_root
-                / "data"
-                / "database"
-                / "agent_tasks.sqlite3"
-            )
-
-        self.db_path = Path(db_path).resolve()
-
-        self.db_path.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        self._initialize_database()
+        self.database_connections = database_connections
+        self.db_path = database_connections.path
 
     @staticmethod
     def _now():
@@ -37,53 +22,6 @@ class SystemMonitor:
         return datetime.now(timezone.utc).isoformat(
             timespec="seconds"
         )
-
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-
-        connection = sqlite3.connect(
-            str(self.db_path),
-            timeout=15
-        )
-
-        connection.row_factory = sqlite3.Row
-
-        try:
-
-            connection.execute("PRAGMA busy_timeout = 15000")
-
-            yield connection
-
-            connection.commit()
-
-        except Exception:
-
-            connection.rollback()
-            raise
-
-        finally:
-
-            connection.close()
-
-    def _initialize_database(self):
-
-        with self._connection() as connection:
-
-            connection.execute("""
-
-                CREATE TABLE IF NOT EXISTS system_monitor_reports (
-
-                    report_id TEXT PRIMARY KEY,
-
-                    generated_at TEXT NOT NULL,
-
-                    health_status TEXT NOT NULL,
-
-                    report_json TEXT NOT NULL
-
-                )
-
-            """)
 
     @staticmethod
     def _table_exists(connection, table):
@@ -123,7 +61,7 @@ class SystemMonitor:
 
         generated_at = self._now()
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             # ---------------------------------------
             # AGENTS
@@ -487,7 +425,7 @@ class SystemMonitor:
 
         report["report_id"] = report_id
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             connection.execute("""
 
@@ -534,7 +472,7 @@ class SystemMonitor:
 
     def get_latest_report(self):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             row = connection.execute("""
 

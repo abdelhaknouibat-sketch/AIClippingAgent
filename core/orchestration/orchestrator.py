@@ -1,11 +1,10 @@
 import json
-import sqlite3
 import uuid
 
 from datetime import datetime, timezone
-from pathlib import Path
-from contextlib import contextmanager
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
+
+from core.database.connection import DatabaseConnections
 
 
 AgentHandler = Callable[[dict[str, Any]], dict[str, Any]]
@@ -13,24 +12,15 @@ AgentHandler = Callable[[dict[str, Any]], dict[str, Any]]
 
 class Orchestrator:
 
-    def __init__(self, db_path=None):
+    def __init__(self, database_connections: DatabaseConnections):
 
-        project_root = Path(__file__).resolve().parents[2]
+        if not isinstance(database_connections, DatabaseConnections):
+            raise TypeError("database_connections must be a DatabaseConnections factory.")
 
-        if db_path is None:
-            db_path = (
-                project_root
-                / "data"
-                / "database"
-                / "agent_tasks.sqlite3"
-            )
-
-        self.db_path = Path(db_path).resolve()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.database_connections = database_connections
+        self.db_path = database_connections.path
 
         self._handlers: dict[str, AgentHandler] = {}
-
-        self._initialize_database()
 
     @staticmethod
     def _now():
@@ -38,78 +28,6 @@ class Orchestrator:
         return datetime.now(timezone.utc).isoformat(
             timespec="seconds"
         )
-
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-
-        connection = sqlite3.connect(str(self.db_path))
-        connection.row_factory = sqlite3.Row
-
-        try:
-            connection.execute("PRAGMA foreign_keys = ON")
-
-            yield connection
-
-            connection.commit()
-
-        except Exception:
-            connection.rollback()
-            raise
-
-        finally:
-            connection.close()
-
-    def _initialize_database(self):
-
-        with self._connection() as connection:
-
-            connection.executescript("""
-
-                CREATE TABLE IF NOT EXISTS agents (
-
-                    name TEXT PRIMARY KEY,
-                    description TEXT NOT NULL,
-                    registered_at TEXT NOT NULL,
-                    last_seen_at TEXT NOT NULL
-
-                );
-
-                CREATE TABLE IF NOT EXISTS tasks (
-
-                    id TEXT PRIMARY KEY,
-
-                    agent_name TEXT NOT NULL,
-
-                    task_type TEXT NOT NULL,
-
-                    payload_json TEXT NOT NULL,
-
-                    status TEXT NOT NULL
-                        CHECK (
-                            status IN (
-                                'pending',
-                                'running',
-                                'completed',
-                                'failed'
-                            )
-                        ),
-
-                    result_json TEXT,
-
-                    error TEXT,
-
-                    created_at TEXT NOT NULL,
-
-                    started_at TEXT,
-
-                    finished_at TEXT,
-
-                    FOREIGN KEY (agent_name)
-                        REFERENCES agents(name)
-
-                );
-
-            """)
 
     def register_agent(
         self,
@@ -128,7 +46,7 @@ class Orchestrator:
 
         now = self._now()
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             connection.execute("""
 
@@ -168,7 +86,7 @@ class Orchestrator:
 
         task_id = str(uuid.uuid4())
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             connection.execute("""
 
@@ -202,7 +120,7 @@ class Orchestrator:
 
     def run_task(self, task_id: str):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             task = connection.execute(
 
@@ -222,7 +140,7 @@ class Orchestrator:
         if handler is None:
             raise RuntimeError("Agent handler is unavailable.")
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             cursor = connection.execute("""
 
@@ -257,7 +175,7 @@ class Orchestrator:
                 ensure_ascii=False
             )
 
-            with self._connection() as connection:
+            with self.database_connections.write_transaction() as connection:
 
                 connection.execute("""
 
@@ -281,7 +199,7 @@ class Orchestrator:
 
         except Exception as error:
 
-            with self._connection() as connection:
+            with self.database_connections.write_transaction() as connection:
 
                 connection.execute("""
 
@@ -305,7 +223,7 @@ class Orchestrator:
 
     def list_agents(self):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             rows = connection.execute("""
 
@@ -319,7 +237,7 @@ class Orchestrator:
 
     def list_tasks(self, limit=20):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             rows = connection.execute("""
 

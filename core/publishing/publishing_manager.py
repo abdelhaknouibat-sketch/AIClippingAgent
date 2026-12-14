@@ -1,32 +1,22 @@
 import hashlib
 import json
-import sqlite3
 import uuid
 
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+
+from core.database.connection import DatabaseConnections
 
 
 class PublishingManager:
 
-    def __init__(self, db_path=None):
+    def __init__(self, database_connections: DatabaseConnections):
 
-        project_root = Path(__file__).resolve().parents[2]
+        if not isinstance(database_connections, DatabaseConnections):
+            raise TypeError("database_connections must be a DatabaseConnections factory.")
 
-        if db_path is None:
-            db_path = (
-                project_root
-                / "data"
-                / "database"
-                / "agent_tasks.sqlite3"
-            )
-
-        self.db_path = Path(db_path).resolve()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        self._initialize_database()
+        self.database_connections = database_connections
+        self.db_path = database_connections.path
 
     @staticmethod
     def _now():
@@ -34,94 +24,6 @@ class PublishingManager:
         return datetime.now(timezone.utc).isoformat(
             timespec="seconds"
         )
-
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-
-        connection = sqlite3.connect(
-            str(self.db_path),
-            timeout=15
-        )
-
-        connection.row_factory = sqlite3.Row
-
-        try:
-
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("PRAGMA busy_timeout = 15000")
-            connection.execute("BEGIN IMMEDIATE")
-
-            yield connection
-
-            connection.commit()
-
-        except Exception:
-
-            connection.rollback()
-            raise
-
-        finally:
-
-            connection.close()
-
-    def _initialize_database(self):
-
-        with self._connection() as connection:
-
-            connection.execute("""
-
-                CREATE TABLE IF NOT EXISTS publication_packages (
-
-                    package_id TEXT PRIMARY KEY,
-
-                    approval_id TEXT NOT NULL,
-
-                    campaign_id TEXT NOT NULL,
-
-                    coordinates_version INTEGER NOT NULL,
-
-                    clip_path TEXT NOT NULL,
-
-                    clip_sha256 TEXT NOT NULL,
-
-                    platform TEXT NOT NULL,
-
-                    caption TEXT,
-
-                    hashtags_json TEXT NOT NULL,
-
-                    status TEXT NOT NULL CHECK (
-                        status IN (
-                            'needs_metadata',
-                            'ready',
-                            'published',
-                            'failed'
-                        )
-                    ),
-
-                    publication_url TEXT,
-
-                    created_at TEXT NOT NULL,
-
-                    updated_at TEXT NOT NULL,
-
-                    published_at TEXT,
-
-                    UNIQUE (
-                        approval_id,
-                        clip_path,
-                        platform
-                    ),
-
-                    FOREIGN KEY (approval_id)
-                        REFERENCES content_approvals(approval_id),
-
-                    FOREIGN KEY (campaign_id)
-                        REFERENCES campaign_queue_items(campaign_id)
-
-                )
-
-            """)
 
     @staticmethod
     def _file_hash(path):
@@ -170,7 +72,7 @@ class PublishingManager:
 
         prepared = []
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             approval = connection.execute("""
 
@@ -421,7 +323,7 @@ class PublishingManager:
 
     def list_packages(self, campaign_id):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             rows = connection.execute("""
 
@@ -454,7 +356,7 @@ class PublishingManager:
                 "A valid HTTPS publication URL is required."
             )
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             row = connection.execute("""
 

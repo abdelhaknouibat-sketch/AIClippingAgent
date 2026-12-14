@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.production_coordinates_store import ProductionCoordinatesStore
 
@@ -65,16 +66,15 @@ def main():
 
     print("\n=== PRODUCTION COORDINATES STORAGE TEST ===\n")
 
-    database_folder = Path("data/database").resolve()
-
     with TemporaryDirectory(
-        prefix="coordinates_test_",
-        dir=database_folder
+        prefix="coordinates_test_"
     ) as temp_dir:
 
-        database = Path(temp_dir) / "test.sqlite3"
+        database = (Path(temp_dir) / "test.sqlite3").resolve()
 
-        system = CampaignCoordinator(database)
+        create_new_database(database)
+
+        system = CampaignCoordinator(DatabaseConnections(database))
 
         # Create two campaigns.
 
@@ -100,7 +100,7 @@ def main():
 
         print("STEP 2: First campaign activated.")
 
-        store = ProductionCoordinatesStore(database)
+        store = ProductionCoordinatesStore(system.database_connections)
 
         # Save version 1.
 
@@ -144,7 +144,7 @@ def main():
 
         # Reconnect to the database.
 
-        reopened_store = ProductionCoordinatesStore(database)
+        reopened_store = ProductionCoordinatesStore(system.database_connections)
 
         current = reopened_store.get_current(
             active["campaign_id"]

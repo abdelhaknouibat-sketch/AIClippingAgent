@@ -12,7 +12,7 @@ class SystemManager:
         self.coordinator = coordinator
 
         self.monitor = SystemMonitor(
-            coordinator.db_path
+            coordinator.database_connections
         )
 
     def register(self):

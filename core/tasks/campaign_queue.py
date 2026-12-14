@@ -1,31 +1,20 @@
 import json
-import sqlite3
 import uuid
 
 from datetime import datetime, timezone
-from pathlib import Path
-from contextlib import contextmanager
-from typing import Iterator
+
+from core.database.connection import DatabaseConnections
 
 
 class CampaignQueue:
 
-    def __init__(self, db_path=None):
+    def __init__(self, database_connections: DatabaseConnections):
 
-        project_root = Path(__file__).resolve().parents[2]
+        if not isinstance(database_connections, DatabaseConnections):
+            raise TypeError("database_connections must be a DatabaseConnections factory.")
 
-        if db_path is None:
-            db_path = (
-                project_root
-                / "data"
-                / "database"
-                / "agent_tasks.sqlite3"
-            )
-
-        self.db_path = Path(db_path).resolve()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        self._initialize_database()
+        self.database_connections = database_connections
+        self.db_path = database_connections.path
 
     @staticmethod
     def _now():
@@ -33,103 +22,6 @@ class CampaignQueue:
         return datetime.now(timezone.utc).isoformat(
             timespec="seconds"
         )
-
-    @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
-
-        connection = sqlite3.connect(
-            str(self.db_path),
-            timeout=15
-        )
-
-        connection.row_factory = sqlite3.Row
-
-        try:
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("PRAGMA busy_timeout = 15000")
-            connection.execute("BEGIN IMMEDIATE")
-
-            yield connection
-
-            connection.commit()
-
-        except Exception:
-            connection.rollback()
-            raise
-
-        finally:
-            connection.close()
-
-    def _initialize_database(self):
-
-        with self._transaction() as connection:
-
-            connection.executescript("""
-
-                CREATE TABLE IF NOT EXISTS campaign_queue_items (
-
-                    queue_number INTEGER PRIMARY KEY AUTOINCREMENT,
-
-                    campaign_id TEXT NOT NULL UNIQUE,
-
-                    campaign_key TEXT NOT NULL UNIQUE,
-
-                    platform TEXT NOT NULL,
-
-                    title TEXT NOT NULL,
-
-                    campaign_url TEXT,
-
-                    payload_json TEXT NOT NULL,
-
-                    status TEXT NOT NULL CHECK (
-                        status IN (
-                            'queued',
-                            'active',
-                            'paused',
-                            'failed',
-                            'completed',
-                            'cancelled'
-                        )
-                    ),
-
-                    resolution_note TEXT,
-
-                    created_at TEXT NOT NULL,
-
-                    started_at TEXT,
-
-                    finished_at TEXT,
-
-                    updated_at TEXT NOT NULL
-
-                );
-
-                CREATE TABLE IF NOT EXISTS campaign_queue_control (
-
-                    singleton_id INTEGER PRIMARY KEY
-                        CHECK (singleton_id = 1),
-
-                    active_campaign_id TEXT,
-
-                    locked_at TEXT,
-
-                    FOREIGN KEY (active_campaign_id)
-                        REFERENCES campaign_queue_items(campaign_id)
-
-                );
-
-                INSERT OR IGNORE INTO campaign_queue_control (
-
-                    singleton_id,
-                    active_campaign_id,
-                    locked_at
-
-                )
-
-                VALUES (1, NULL, NULL);
-
-            """)
 
     @staticmethod
     def _format_campaign(row):
@@ -169,7 +61,7 @@ class CampaignQueue:
         if not isinstance(details, dict):
             raise TypeError("Campaign details must be a dictionary.")
 
-        with self._transaction() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             existing = connection.execute("""
 
@@ -236,7 +128,7 @@ class CampaignQueue:
 
     def start_next(self):
 
-        with self._transaction() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             control = connection.execute("""
 
@@ -317,7 +209,7 @@ class CampaignQueue:
 
     def get_active_campaign(self):
 
-        with self._transaction() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             row = connection.execute("""
 
@@ -366,7 +258,7 @@ class CampaignQueue:
 
     def complete_active(self, campaign_id):
 
-        with self._transaction() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             self._verify_active(connection, campaign_id)
 
@@ -401,7 +293,7 @@ class CampaignQueue:
 
     def pause_active(self, campaign_id):
 
-        with self._transaction() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             row = self._verify_active(connection, campaign_id)
 
@@ -423,7 +315,7 @@ class CampaignQueue:
 
     def fail_active(self, campaign_id, reason):
 
-        with self._transaction() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             self._verify_active(connection, campaign_id)
 
@@ -443,7 +335,7 @@ class CampaignQueue:
 
     def resume_active(self, campaign_id):
 
-        with self._transaction() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             row = self._verify_active(connection, campaign_id)
 
@@ -469,7 +361,7 @@ class CampaignQueue:
 
     def release_blocked_campaign(self, campaign_id, reason):
 
-        with self._transaction() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             row = self._verify_active(connection, campaign_id)
 
@@ -515,7 +407,7 @@ class CampaignQueue:
         if not isinstance(limit, int) or limit < 1:
             raise ValueError("Limit must be a positive integer.")
 
-        with self._transaction() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             rows = connection.execute("""
 

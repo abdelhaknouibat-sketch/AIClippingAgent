@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.production_coordinates_store import ProductionCoordinatesStore
 from core.publishing.approval_manager import ApprovalManager
@@ -21,22 +22,21 @@ def main():
 
     assert source_video.is_file()
 
-    database_folder = Path("data/database").resolve()
-
     with TemporaryDirectory(
-        prefix="publisher_test_",
-        dir=database_folder
+        prefix="publisher_test_"
     ) as temp_dir:
 
-        temp_path = Path(temp_dir)
+        temp_path = Path(temp_dir).resolve()
 
-        database = temp_path / "test.sqlite3"
+        database = (temp_path / "test.sqlite3").resolve()
+
+        create_new_database(database)
 
         video = temp_path / "approved_clip.mp4"
 
         shutil.copy2(source_video, video)
 
-        system = CampaignCoordinator(database)
+        system = CampaignCoordinator(DatabaseConnections(database))
 
         # STEP 1: Register and activate campaign.
 
@@ -112,7 +112,7 @@ def main():
 
         }
 
-        coordinates_store = ProductionCoordinatesStore(database)
+        coordinates_store = ProductionCoordinatesStore(system.database_connections)
 
         version = coordinates_store.save(
             campaign_id,
@@ -148,7 +148,7 @@ def main():
 
         }
 
-        approval_manager = ApprovalManager(database)
+        approval_manager = ApprovalManager(system.database_connections)
 
         # STEP 4: Test rejected approval.
 
@@ -164,7 +164,7 @@ def main():
             "Simulated rejection."
         )
 
-        publishing_manager = PublishingManager(database)
+        publishing_manager = PublishingManager(system.database_connections)
 
         try:
 

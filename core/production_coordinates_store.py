@@ -1,10 +1,8 @@
 import json
-import sqlite3
 
-from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Iterator
+
+from core.database.connection import DatabaseConnections
 
 from core.contracts.production_coordinates import (
     ProductionCoordinatesContract
@@ -13,22 +11,13 @@ from core.contracts.production_coordinates import (
 
 class ProductionCoordinatesStore:
 
-    def __init__(self, db_path=None):
+    def __init__(self, database_connections: DatabaseConnections):
 
-        project_root = Path(__file__).resolve().parents[1]
+        if not isinstance(database_connections, DatabaseConnections):
+            raise TypeError("database_connections must be a DatabaseConnections factory.")
 
-        if db_path is None:
-            db_path = (
-                project_root
-                / "data"
-                / "database"
-                / "agent_tasks.sqlite3"
-            )
-
-        self.db_path = Path(db_path).resolve()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        self._initialize_database()
+        self.database_connections = database_connections
+        self.db_path = database_connections.path
 
     @staticmethod
     def _now():
@@ -36,89 +25,6 @@ class ProductionCoordinatesStore:
         return datetime.now(timezone.utc).isoformat(
             timespec="seconds"
         )
-
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-
-        connection = sqlite3.connect(
-            str(self.db_path),
-            timeout=15
-        )
-
-        connection.row_factory = sqlite3.Row
-
-        try:
-
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("PRAGMA busy_timeout = 15000")
-            connection.execute("BEGIN IMMEDIATE")
-
-            yield connection
-
-            connection.commit()
-
-        except Exception:
-
-            connection.rollback()
-            raise
-
-        finally:
-
-            connection.close()
-
-    def _initialize_database(self):
-
-        with self._connection() as connection:
-
-            connection.execute("""
-
-                CREATE TABLE IF NOT EXISTS production_coordinates (
-
-                    campaign_id TEXT PRIMARY KEY,
-
-                    version INTEGER NOT NULL,
-
-                    status TEXT NOT NULL,
-
-                    coordinates_json TEXT NOT NULL,
-
-                    created_at TEXT NOT NULL,
-
-                    updated_at TEXT NOT NULL,
-
-                    FOREIGN KEY (campaign_id)
-                        REFERENCES campaign_queue_items(campaign_id)
-
-                )
-
-            """)
-
-            connection.execute("""
-
-                CREATE TABLE IF NOT EXISTS production_coordinates_history (
-
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-
-                    campaign_id TEXT NOT NULL,
-
-                    version INTEGER NOT NULL,
-
-                    status TEXT NOT NULL,
-
-                    coordinates_json TEXT NOT NULL,
-
-                    created_at TEXT NOT NULL,
-
-                    created_by TEXT NOT NULL,
-
-                    UNIQUE (campaign_id, version),
-
-                    FOREIGN KEY (campaign_id)
-                        REFERENCES campaign_queue_items(campaign_id)
-
-                )
-
-            """)
 
     def save(
         self,
@@ -131,16 +37,16 @@ class ProductionCoordinatesStore:
             coordinates
         )
 
-        status = coordinates["analysis"]["status"]
+        embedded_campaign_id = coordinates["campaign"]["campaign_id"]
 
-        coordinates_json = json.dumps(
-            coordinates,
-            ensure_ascii=False
-        )
+        if campaign_id != embedded_campaign_id:
+            raise ValueError(
+                "Coordinates campaign ID does not match the storage key."
+            )
 
         now = self._now()
 
-        with self._connection() as connection:
+        with self.database_connections.write_transaction() as connection:
 
             campaign = connection.execute("""
 
@@ -167,7 +73,7 @@ class ProductionCoordinatesStore:
 
             existing = connection.execute("""
 
-                SELECT version, created_at
+                SELECT campaign_id, version, status, coordinates_json, created_at
 
                 FROM production_coordinates
 
@@ -177,13 +83,65 @@ class ProductionCoordinatesStore:
 
             if existing:
 
-                version = existing["version"] + 1
+                self._decode_coordinates_row(
+                    existing,
+                    source="current coordinates",
+                )
+
+                existing_version = existing["version"]
+                if (
+                    not isinstance(existing_version, int)
+                    or isinstance(existing_version, bool)
+                    or existing_version < 1
+                ):
+                    raise ValueError(
+                        "Current Production Coordinates have an invalid version."
+                    )
+
+                version = existing_version + 1
                 created_at = existing["created_at"]
 
             else:
 
-                version = 1
+                history = connection.execute(
+                    """
+                    SELECT MAX(version) AS max_version
+                    FROM production_coordinates_history
+                    WHERE campaign_id = ?
+                    """,
+                    (campaign_id,),
+                ).fetchone()
+
+                max_history_version = history["max_version"]
+                if max_history_version is not None and (
+                    not isinstance(max_history_version, int)
+                    or isinstance(max_history_version, bool)
+                    or max_history_version < 1
+                ):
+                    raise ValueError(
+                        "Production Coordinates history has an invalid version."
+                    )
+
+                version = (
+                    max_history_version + 1
+                    if max_history_version is not None
+                    else 1
+                )
                 created_at = now
+
+            stored_coordinates = dict(coordinates)
+            stored_coordinates["coordinates_version"] = version
+
+            ProductionCoordinatesContract.assert_valid(
+                stored_coordinates
+            )
+
+            status = stored_coordinates["analysis"]["status"]
+
+            coordinates_json = json.dumps(
+                stored_coordinates,
+                ensure_ascii=False,
+            )
 
             connection.execute("""
 
@@ -252,13 +210,84 @@ class ProductionCoordinatesStore:
 
         return version
 
+    @staticmethod
+    def _decode_coordinates_row(row, source):
+
+        try:
+            coordinates = json.loads(row["coordinates_json"])
+        except (
+            json.JSONDecodeError,
+            TypeError,
+            UnicodeDecodeError,
+        ) as error:
+            raise ValueError(
+                f"Malformed {source} JSON."
+            ) from error
+
+        if not isinstance(coordinates, dict):
+            raise ValueError(
+                f"Malformed {source}: coordinates are not an object."
+            )
+
+        row_campaign_id = row["campaign_id"]
+        embedded_campaign = coordinates.get("campaign")
+        if (
+            not isinstance(embedded_campaign, dict)
+            or embedded_campaign.get("campaign_id") != row_campaign_id
+        ):
+            raise ValueError(
+                f"{source} campaign ID does not match its database row."
+            )
+
+        row_version = row["version"]
+        if (
+            not isinstance(row_version, int)
+            or isinstance(row_version, bool)
+            or row_version < 1
+        ):
+            raise ValueError(
+                f"{source} has an invalid database version."
+            )
+
+        analysis = coordinates.get("analysis")
+        if not isinstance(analysis, dict):
+            raise ValueError(
+                f"{source} has no valid analysis section."
+            )
+
+        if row["status"] != analysis.get("status"):
+            raise ValueError(
+                f"{source} status does not match its database row."
+            )
+
+        embedded_version = coordinates.get("coordinates_version")
+        version_verified = embedded_version is not None
+
+        if version_verified and embedded_version != row_version:
+            raise ValueError(
+                f"{source} version does not match its database row."
+            )
+
+        try:
+            ProductionCoordinatesContract.assert_valid(
+                coordinates,
+                allow_legacy=not version_verified,
+            )
+        except ValueError as error:
+            raise ValueError(
+                f"Invalid {source}: {error}"
+            ) from error
+
+        return coordinates, version_verified
+
     def get_current(self, campaign_id):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             row = connection.execute("""
 
-                SELECT *
+            SELECT campaign_id, version, status, coordinates_json,
+                   created_at, updated_at
 
                 FROM production_coordinates
 
@@ -269,24 +298,29 @@ class ProductionCoordinatesStore:
         if row is None:
             return None
 
+        coordinates, version_verified = self._decode_coordinates_row(
+            row,
+            source="current coordinates",
+        )
+
         return {
             "campaign_id": row["campaign_id"],
             "version": row["version"],
+            "version_verified": version_verified,
             "status": row["status"],
-            "coordinates": json.loads(
-                row["coordinates_json"]
-            ),
+            "coordinates": coordinates,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"]
         }
 
     def get_history(self, campaign_id):
 
-        with self._connection() as connection:
+        with self.database_connections.read_transaction() as connection:
 
             rows = connection.execute("""
 
-                SELECT *
+            SELECT id, campaign_id, version, status, coordinates_json,
+                   created_at, created_by
 
                 FROM production_coordinates_history
 
@@ -296,18 +330,19 @@ class ProductionCoordinatesStore:
 
             """, (campaign_id,)).fetchall()
 
-        return [
-
-            {
+        history = []
+        for row in rows:
+            coordinates, version_verified = self._decode_coordinates_row(
+                row,
+                source=f"coordinate history entry {row['id']}",
+            )
+            history.append({
                 "version": row["version"],
+                "version_verified": version_verified,
                 "status": row["status"],
-                "coordinates": json.loads(
-                    row["coordinates_json"]
-                ),
+                "coordinates": coordinates,
                 "created_at": row["created_at"],
-                "created_by": row["created_by"]
-            }
+                "created_by": row["created_by"],
+            })
 
-            for row in rows
-
-        ]
+        return history

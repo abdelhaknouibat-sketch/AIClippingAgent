@@ -1,31 +1,27 @@
 import json
-import sqlite3
 
-from contextlib import closing
-from pathlib import Path
-
+from core.database.connection import DatabaseConnections
 from core.orchestration.orchestrator import Orchestrator
 from core.tasks.campaign_queue import CampaignQueue
 
 
 class CampaignCoordinator:
 
-    def __init__(self, db_path=None):
+    def __init__(self, database_connections: DatabaseConnections):
 
-        project_root = Path(__file__).resolve().parents[2]
+        if not isinstance(database_connections, DatabaseConnections):
+            raise TypeError("database_connections must be a DatabaseConnections factory.")
 
-        if db_path is None:
-            db_path = (
-                project_root
-                / "data"
-                / "database"
-                / "agent_tasks.sqlite3"
-            )
+        self.database_connections = database_connections
+        self.db_path = database_connections.path
 
-        self.db_path = Path(db_path).resolve()
+        # Validate that the explicitly selected database already exists before
+        # constructing CampaignQueue, whose initialization is not migrated yet.
+        with self.database_connections.read_only_connection():
+            pass
 
-        self.orchestrator = Orchestrator(self.db_path)
-        self.queue = CampaignQueue(self.db_path)
+        self.orchestrator = Orchestrator(self.database_connections)
+        self.queue = CampaignQueue(self.database_connections)
 
     def register_agent(self, name, description, handler):
 
@@ -120,9 +116,7 @@ class CampaignCoordinator:
             require_running=True
         )
 
-        with closing(
-            sqlite3.connect(str(self.db_path))
-        ) as connection:
+        with self.database_connections.read_transaction() as connection:
 
             row = connection.execute("""
 
@@ -155,9 +149,7 @@ class CampaignCoordinator:
 
         campaign_tasks = []
 
-        with closing(
-            sqlite3.connect(str(self.db_path))
-        ) as connection:
+        with self.database_connections.read_transaction() as connection:
 
             rows = connection.execute("""
 

@@ -1,3 +1,7 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from core.database import DatabaseConnections, create_new_database
 from core.orchestration.orchestrator import Orchestrator
 
 
@@ -16,40 +20,46 @@ def main():
 
     print("\n=== AI CLIPPING AGENT TEST ===\n")
 
-    orchestrator = Orchestrator()
+    with TemporaryDirectory(prefix="orchestrator_test_") as temp_dir:
 
-    orchestrator.register_agent(
-        name="test_agent",
-        description="Temporary agent for system testing.",
-        handler=test_agent
-    )
+        database = (Path(temp_dir) / "test.sqlite3").resolve()
+        create_new_database(database)
 
-    task_id = orchestrator.submit_task(
-        agent_name="test_agent",
-        task_type="system_test",
-        payload={
-            "project": "AI Clipping Agent",
-            "operation": "Test task execution"
-        }
-    )
+        connections = DatabaseConnections(database)
+        orchestrator = Orchestrator(connections)
 
-    result = orchestrator.run_task(task_id)
+        orchestrator.register_agent(
+            name="test_agent",
+            description="Temporary agent for system testing.",
+            handler=test_agent
+        )
 
-    print("\n=== EXECUTION RESULT ===")
+        task_id = orchestrator.submit_task(
+            agent_name="test_agent",
+            task_type="system_test",
+            payload={
+                "project": "AI Clipping Agent",
+                "operation": "Test task execution"
+            }
+        )
 
-    print(result)
+        result = orchestrator.run_task(task_id)
 
-    print("\n=== REGISTERED AGENTS ===")
+        print("\n=== EXECUTION RESULT ===")
 
-    for agent in orchestrator.list_agents():
-        print(agent["name"])
+        print(result)
 
-    print("\n=== TEST FINISHED ===")
+        print("\n=== REGISTERED AGENTS ===")
 
-    if result["status"] != "completed":
-        raise SystemExit("TEST FAILED")
+        for agent in orchestrator.list_agents():
+            print(agent["name"])
 
-    print("ALL CHECKS PASSED.")
+        print("\n=== TEST FINISHED ===")
+
+        if result["status"] != "completed":
+            raise SystemExit("TEST FAILED")
+
+        print("ALL CHECKS PASSED.")
 
 
 if __name__ == "__main__":
