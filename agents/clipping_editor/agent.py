@@ -12,9 +12,9 @@ from core.production_coordinates_store import ProductionCoordinatesStore
 from core.media.video_editor import VideoEditor
 
 
-class VideoProducer:
+class VideoEditorAgent:
 
-    NAME = "video_producer"
+    NAME = "video_editor"
 
     def __init__(self, coordinator):
 
@@ -587,7 +587,7 @@ class VideoProducer:
                 })
 
         print(
-            f"\n[VIDEO PRODUCER] "
+            f"\n[VIDEO EDITOR] "
             f"Generated {len(generated_clips)} clip(s)."
         )
 

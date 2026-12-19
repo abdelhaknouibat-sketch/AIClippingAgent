@@ -7,33 +7,7 @@ from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
 from core.production_coordinates_store import ProductionCoordinatesStore
 from agents.campaign_analyst.agent import CampaignAnalyst
-
-
-class FakeMediaAnalyzer:
-
-    def analyze(self, **settings):
-        duration = settings["min_duration_seconds"]
-        return {
-            "status": "completed",
-            "reason": None,
-            "source": {"duration_seconds": 60},
-            "transcription": {"text": "Test transcript"},
-            "recommendation_count": 1,
-            "recommendations": [{
-                "start_seconds": 1,
-                "end_seconds": 1 + duration,
-                "duration_seconds": duration,
-                "transcript": "Test transcript",
-                "score": 50,
-                "reasons": ["Test recommendation"],
-                "visual_evidence": [],
-                "visual_analysis_status": "frames_extracted_not_interpreted"
-            }],
-            "review_item_count": 0,
-            "review_items": [],
-            "research_method": "test_media_analyzer"
-        }
-
+from core.contracts.production_coordinates import ProductionCoordinatesContract
 
 def main():
 
@@ -55,15 +29,13 @@ def main():
 
         temp_path = Path(temp_dir).resolve()
         database = (temp_path / "test.sqlite3").resolve()
-        source_video = temp_path / "test-source.mp4"
-        source_video.write_bytes(b"synthetic test source")
-
+        
         create_new_database(database)
 
         system = CampaignCoordinator(DatabaseConnections(database))
 
         analyst = CampaignAnalyst(system)
-        analyst.analyze_source = FakeMediaAnalyzer().analyze
+        
         analyst.register()
 
         # Register complete campaign.
@@ -97,8 +69,7 @@ def main():
         assert active["campaign_key"] == "SIM-001"
 
         task_id = analyst.submit_analysis_task(
-            active["campaign_id"],
-            source_path=source_video
+            active["campaign_id"]
         )
 
         result = system.run_agent_task(
@@ -110,18 +81,93 @@ def main():
 
         report = result["result"]
 
-        assert report["status"] == "ready_for_production"
+        assert report["status"] == "needs_review"
         assert report["requirements_status"] == "ready_for_production"
-        assert report["media_analysis_status"] == "completed"
+        assert report["media_analysis_status"] == "not_run"
 
         saved = store.get_current(active["campaign_id"])
 
         assert saved is not None
         assert saved["version"] == 1
 
+        # Verify unknown requirements block production readiness.
+
+        invalid_coordinates = saved["coordinates"].copy()
+        invalid_coordinates["analysis"] = saved["coordinates"]["analysis"].copy()
+        invalid_coordinates["analysis"]["unknown_requirements"] = [
+            "Unresolved campaign requirement"
+        ]
+        invalid_coordinates["analysis"]["status"] = "ready_for_production"
+
+        errors = ProductionCoordinatesContract.validate(
+            invalid_coordinates
+        )
+        
+        assert any(
+            "unknown requirements" in error.lower()
+            for error in errors
+        )
+
+        print("PASS: Contract rejects unknown requirements.")
+    
         print("PASS: Complete campaign analyzed successfully.")
 
         print("PASS: Production Coordinates saved.")
+
+                # Test VideoProducer media-analysis handoff.
+
+        original_requirements = saved["coordinates"]["output"].copy()
+
+        media_update = {
+            "media_analysis_reason": None,
+            "research_method": "video_producer_test"
+        }
+
+        new_version = store.update_media_analysis(
+            campaign_id=active["campaign_id"],
+            expected_version=1,
+            media_analysis=media_update
+        )
+
+        assert new_version == 2
+
+        updated = store.get_current(active["campaign_id"])
+
+        assert updated["version"] == 2
+        assert updated["coordinates"]["output"] == original_requirements
+
+        history = store.get_history(active["campaign_id"])
+
+        assert history[-1]["version"] == 2
+        assert history[-1]["created_by"] == "video_producer"
+
+        print("PASS: Media analysis update preserves campaign requirements.")
+        print("PASS: Coordinates version increments correctly.")
+        print("PASS: Update history records VideoProducer.")
+
+        # Reject stale version.
+
+        try:
+            store.update_media_analysis(
+                campaign_id=active["campaign_id"],
+                expected_version=1,
+                media_analysis=media_update
+            )
+            raise AssertionError("Stale coordinates version was accepted.")
+        except RuntimeError:
+            print("PASS: Stale coordinates version rejected.")
+
+        # Reject changes outside VideoProducer ownership.
+
+        try:
+            store.update_media_analysis(
+                campaign_id=active["campaign_id"],
+                expected_version=2,
+                media_analysis={"requirements_status": "needs_review"}
+            )
+            raise AssertionError("Unauthorized field update was accepted.")
+        except ValueError:
+            print("PASS: Unauthorized field update rejected.")
 
         system.complete_campaign(active["campaign_id"])
 
@@ -132,8 +178,7 @@ def main():
         assert active["campaign_key"] == "SIM-003"
 
         task_id = analyst.submit_analysis_task(
-            active["campaign_id"],
-            source_path=source_video
+            active["campaign_id"]
         )
 
         result = system.run_agent_task(
@@ -188,7 +233,7 @@ def main():
 
         print("\n=== FINAL RESULTS ===")
 
-        print("Complete campaign: READY FOR PRODUCTION")
+        print("Complete campaign: REQUIREMENTS PASSED; AWAITING VIDEO ANALYSIS")
         print("Incomplete campaign: NEEDS REVIEW")
         print("Automatic pause: PASSED")
         print("Production protection: PASSED")

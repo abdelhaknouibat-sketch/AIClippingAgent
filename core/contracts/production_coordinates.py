@@ -429,6 +429,11 @@ class ProductionCoordinatesContract:
             analysis.get("status") == "ready_for_production"
             and not allow_legacy
         ):
+            if analysis.get("unknown_requirements"):
+                errors.append(
+                    "Production-ready coordinates cannot contain unknown requirements."
+                )
+
             if requirements_status != "ready_for_production":
                 errors.append(
                     "Production-ready coordinates require ready campaign requirements."

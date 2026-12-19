@@ -1,4 +1,4 @@
-import json
+﻿import json
 
 from datetime import datetime, timezone
 
@@ -143,7 +143,7 @@ class ProductionCoordinatesStore:
                 ensure_ascii=False,
             )
 
-            connection.execute("""
+            update_cursor = connection.execute("""
 
                 INSERT INTO production_coordinates_history (
 
@@ -169,7 +169,7 @@ class ProductionCoordinatesStore:
 
             ))
 
-            connection.execute("""
+            update_cursor = connection.execute("""
 
                 INSERT INTO production_coordinates (
 
@@ -206,6 +206,175 @@ class ProductionCoordinatesStore:
 
         print(
             f"[COORDINATES] Saved {campaign_id}, version {version}."
+        )
+
+        return version
+    def update_media_analysis(
+        self,
+        campaign_id,
+        expected_version,
+        media_analysis,
+        created_by="video_producer",
+    ):
+        """
+        Atomically update VideoProducer-owned media-analysis fields.
+
+        Campaign requirements and other Production Coordinates sections
+        remain untouched.
+        """
+
+        allowed_fields = {
+            "media_analysis_status",
+            "media_analysis_reason",
+            "source_analysis",
+            "source_identity",
+            "transcription",
+            "recommendation_count",
+            "recommendations",
+            "review_item_count",
+            "review_items",
+            "research_method",
+        }
+
+        if not isinstance(media_analysis, dict):
+            raise TypeError("media_analysis must be a dictionary.")
+
+        unexpected = set(media_analysis) - allowed_fields
+
+        if unexpected:
+            raise ValueError(
+                f"VideoProducer cannot update fields: {sorted(unexpected)}"
+            )
+
+        if not isinstance(expected_version, int) or isinstance(
+            expected_version, bool
+        ) or expected_version < 1:
+            raise ValueError("expected_version must be a positive integer.")
+
+        now = self._now()
+
+        with self.database_connections.write_transaction() as connection:
+
+            campaign = connection.execute(
+                """
+                SELECT status
+                FROM campaign_queue_items
+                WHERE campaign_id = ?
+                """,
+                (campaign_id,),
+            ).fetchone()
+
+            if campaign is None:
+                raise ValueError("Campaign does not exist in the queue.")
+
+            if campaign["status"] != "active":
+                raise RuntimeError(
+                    "Media analysis can only be updated for an active campaign."
+                )
+
+            row = connection.execute(
+                """
+                SELECT campaign_id, version, status, coordinates_json, created_at
+                FROM production_coordinates
+                WHERE campaign_id = ?
+                """,
+                (campaign_id,),
+            ).fetchone()
+
+            if row is None:
+                raise ValueError("Production Coordinates do not exist.")
+
+            coordinates, _ = self._decode_coordinates_row(
+                row,
+                source="current coordinates",
+            )
+
+            if row["version"] != expected_version:
+                raise RuntimeError(
+                    "Production Coordinates version conflict: "
+                    f"expected {expected_version}, found {row['version']}."
+                )
+
+            merged = json.loads(json.dumps(coordinates))
+
+            analysis = merged["analysis"]
+            analysis.update(media_analysis)
+
+            requirements_status = analysis.get("requirements_status")
+
+            media_status = analysis.get("media_analysis_status")
+            recommendations = analysis.get("recommendations", [])
+
+            blocking_issues = analysis.get("blocking_issues", [])
+            unknown_requirements = analysis.get("unknown_requirements", [])
+
+            if (
+                requirements_status != "ready_for_production"
+                or blocking_issues
+                or unknown_requirements
+                or media_status != "completed"
+                or not recommendations
+            ):
+                status = "needs_review"
+
+            else:
+                status = "ready_for_production"
+
+            analysis["status"] = status
+
+            version = expected_version + 1
+            merged["coordinates_version"] = version
+
+            ProductionCoordinatesContract.assert_valid(merged)
+
+            coordinates_json = json.dumps(
+                merged,
+                ensure_ascii=False,
+            )
+
+            connection.execute(
+                """
+                INSERT INTO production_coordinates_history (
+                    campaign_id,
+                    version,
+                    status,
+                    coordinates_json,
+                    created_at,
+                    created_by
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    campaign_id,
+                    version,
+                    status,
+                    coordinates_json,
+                    now,
+                    created_by,
+                ),
+            )
+
+            connection.execute(
+                """
+                UPDATE production_coordinates
+                SET version = ?,
+                    status = ?,
+                    coordinates_json = ?,
+                    updated_at = ?
+                WHERE campaign_id = ?
+                """,
+                (
+                    version,
+                    status,
+                    coordinates_json,
+                    now,
+                    campaign_id,
+                ),
+            )
+
+        print(
+            f"[COORDINATES] Media analysis updated "
+            f"for {campaign_id}, version {version}."
         )
 
         return version

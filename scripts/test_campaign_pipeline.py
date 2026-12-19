@@ -11,10 +11,12 @@ from core.orchestration.campaign_pipeline import CampaignPipelineRunner
 
 class FakeMediaAnalyzer:
 
-    def analyze(self, **kwargs):
+    def analyze(self, source_path, **kwargs):
         return {
             "status": "completed",
             "source": {"duration_seconds": 20},
+            "audio": {"available": True, "path": "fake_audio.wav", "sample_rate": 16000, "channels": 1},
+            "visual": {"frame_paths": [], "frame_count": 0},
             "transcription": {"text": "Integration test clip"},
             "recommendation_count": 1,
             "recommendations": [{
@@ -36,10 +38,12 @@ class FakeMediaAnalyzer:
 
 class EmptyFakeMediaAnalyzer:
 
-    def analyze(self, **kwargs):
+    def analyze(self, source_path, **kwargs):
         return {
             "status": "completed",
             "source": {"duration_seconds": 20},
+            "audio": {"available": True, "path": "fake_audio.wav", "sample_rate": 16000, "channels": 1},
+            "visual": {"frame_paths": [], "frame_count": 0},
             "transcription": {"text": ""},
             "recommendation_count": 0,
             "recommendations": [],
@@ -145,16 +149,29 @@ def main():
             output_dir=temp_path / "media" / "output" / "transcriptions"
         )
         with patch(
-            "agents.campaign_analyst.agent.WhisperTranscriber",
+            "agents.video_producer.agent.WhisperTranscriber",
             return_value=transcriber,
         ):
             runner = CampaignPipelineRunner(DatabaseConnections(database))
 
+        runner.producer.transcriber.transcribe = lambda audio_path: {
+            "text": "Integration test clip",
+            "language": "en",
+            "model": "test",
+            "segments": [
+                {
+                    "start_ms": 1000,
+                    "end_ms": 5000,
+                    "text": "Integration test clip",
+                }
+            ],
+        }
+
         # Keep every agent-generated artifact within this fixture directory.
-        runner.analyst.analyzer.audio_output_dir = (
+        runner.producer.analyzer.audio_output_dir = (
             temp_path / "media" / "output" / "audio"
         )
-        runner.analyst.analyzer.frames_output_dir = (
+        runner.producer.analyzer.frames_output_dir = (
             temp_path / "media" / "output" / "frames"
         )
         runner.producer.project_root = temp_path
@@ -168,7 +185,7 @@ def main():
         print("PASS: Six agents registered.")
 
         # =====================================
-        # AGENT 1 — CAMPAIGN DISCOVERY
+        # AGENT 1 â€” CAMPAIGN DISCOVERY
         # =====================================
 
         print("\nSTEP 2: CAMPAIGN DISCOVERY")
@@ -201,7 +218,7 @@ def main():
 
         print("\nSTEP 4: AUTOMATED PRODUCTION")
 
-        runner.analyst.analyze_source = FakeMediaAnalyzer().analyze
+        runner.producer.analyzer.analyze = FakeMediaAnalyzer().analyze
 
         production = runner.process_active_campaign(
             source_path=source_video,
@@ -265,7 +282,7 @@ def main():
         print("PASS: Human approval recorded.")
 
         # =====================================
-        # AGENT 5 — PUBLISHING PREPARATION
+        # AGENT 5 â€” PUBLISHING PREPARATION
         # =====================================
 
         print("\nSTEP 7: PUBLISHING PREPARATION")
@@ -305,7 +322,7 @@ def main():
         print("PASS: Three publishing packages prepared.")
 
         # =====================================
-        # VERIFY AGENT 6 — SYSTEM MONITORING
+        # VERIFY AGENT 6 â€” SYSTEM MONITORING
         # =====================================
 
         print("\nSTEP 8: SYSTEM MONITORING")
@@ -388,7 +405,7 @@ def main():
 
         print("\\nSTEP 11: EMPTY RECOMMENDATIONS")
 
-        runner.analyst.analyze_source = EmptyFakeMediaAnalyzer().analyze
+        runner.producer.analyzer.analyze = EmptyFakeMediaAnalyzer().analyze
 
         empty_result = runner.process_active_campaign(
             source_path=source_video,
@@ -449,3 +466,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

@@ -84,6 +84,9 @@ class Orchestrator:
         if not isinstance(payload, dict):
             raise TypeError("Task payload must be a dictionary.")
 
+        if "_system_task_type" in payload:
+            raise ValueError("_system_task_type is reserved by the system.")
+
         task_id = str(uuid.uuid4())
 
         with self.database_connections.write_transaction() as connection:
@@ -162,6 +165,7 @@ class Orchestrator:
         try:
 
             payload = json.loads(task["payload_json"])
+            payload["_system_task_type"] = task["task_type"]
 
             result = handler(payload)
 
