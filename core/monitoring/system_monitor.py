@@ -55,7 +55,7 @@ class SystemMonitor:
             for row in rows
         }
 
-    def generate_report(self):
+    def generate_report(self, registered_agents=None):
 
         recommendations = []
 
@@ -82,10 +82,18 @@ class SystemMonitor:
 
                 """).fetchall()
 
-                agents = [
-                    dict(row)
-                    for row in rows
-                ]
+                agents = [dict(row) for row in rows]
+                if registered_agents is not None:
+                    active_names = {
+                        agent["name"]
+                        for agent in registered_agents
+                        if isinstance(agent, dict)
+                        and isinstance(agent.get("name"), str)
+                    }
+                    agents = [
+                        agent for agent in agents
+                        if agent["name"] in active_names
+                    ]
 
             # ---------------------------------------
             # CAMPAIGN QUEUE

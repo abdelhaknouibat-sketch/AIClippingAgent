@@ -47,7 +47,9 @@ class SystemManager:
 
         print("\n[SYSTEM MANAGER] Starting system assessment.")
 
-        report = self.monitor.generate_report()
+        report = self.monitor.generate_report(
+            registered_agents=self.coordinator.orchestrator.list_agents()
+        )
 
         return {
 

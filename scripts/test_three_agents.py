@@ -10,32 +10,37 @@ from core.media.video_inspector import VideoInspector
 
 from agents.campaign_hunter.agent import CampaignHunter
 from agents.campaign_analyst.agent import CampaignAnalyst
-from agents.clipping_editor.agent import VideoProducer
+from agents.clipping_editor.agent import VideoEditorAgent
 
 
 class FakeMediaAnalyzer:
 
     def analyze(self, **settings):
-        duration = settings["min_duration_seconds"]
         return {
             "status": "completed",
-            "reason": None,
-            "source": {"duration_seconds": 60},
-            "transcription": {"text": "Integration test clip"},
-            "recommendation_count": 1,
-            "recommendations": [{
-                "start_seconds": 1,
-                "end_seconds": 1 + duration,
-                "duration_seconds": duration,
-                "transcript": "Integration test clip",
-                "score": 50,
-                "reasons": ["Test recommendation"],
-                "visual_evidence": [],
-                "visual_analysis_status": "frames_extracted_not_interpreted"
+            "source": {"duration_seconds": 60, "video": {}},
+            "audio": {
+                "available": True,
+                "path": "test_audio.wav",
+                "sample_rate": 16000,
+                "channels": 1,
+            },
+            "visual": {"frame_count": 0, "frame_paths": []},
+        }
+
+
+class FakeTranscriber:
+
+    def transcribe(self, audio_path):
+        return {
+            "text": "Integration test clip",
+            "language": "en",
+            "model": "test",
+            "segments": [{
+                "start_ms": 1000,
+                "end_ms": 5000,
+                "text": "Integration test clip",
             }],
-            "review_item_count": 0,
-            "review_items": [],
-            "research_method": "test_media_analyzer"
         }
 
 
@@ -150,14 +155,18 @@ def main():
 
         print("\nSTEP 3: AGENT 2 — REQUIREMENTS ANALYSIS")
 
-        analyst = CampaignAnalyst(system)
-        analyst.analyze_source = FakeMediaAnalyzer().analyze
+        analyst = CampaignAnalyst(
+            system,
+            analyzer=FakeMediaAnalyzer(),
+            transcriber=FakeTranscriber(),
+        )
 
         analyst.register()
 
         task_id = analyst.submit_analysis_task(
             campaign_id,
-            source_path=source_video
+            source_path=source_video,
+            source_authorized=True,
         )
 
         analysis = system.run_agent_task(
@@ -180,33 +189,35 @@ def main():
 
         assert coordinates is not None
 
-        assert coordinates["version"] == 1
+        assert coordinates["version"] == 2
 
         print("PASS: Campaign requirements analysed.")
 
         print("PASS: Production Coordinates generated.")
 
         # ==========================================
-        # AGENT 3 — VIDEO PRODUCER
+        # AGENT 3 — VIDEO EDITOR
         # ==========================================
 
         print("\nSTEP 4: AGENT 3 — VIDEO PRODUCTION")
 
-        producer = VideoProducer(system)
+        editor = VideoEditorAgent(system)
 
-        producer.register()
+        editor.register()
 
         output_directory = (
             temp_path / "generated_clips"
         )
 
-        task_id = producer.submit_production_task(
+        task_id = editor.submit_production_task(
 
             campaign_id=campaign_id,
 
             source_path=source_video,
 
             source_authorized=True,
+
+            expected_coordinates_version=coordinates["version"],
 
             output_dir=output_directory
 
@@ -273,7 +284,7 @@ def main():
             == campaign_id
         )
 
-        print("PASS: Video successfully produced.")
+        print("PASS: Video Editor produced the clip.")
 
         print("PASS: Vertical specifications verified.")
 
@@ -287,7 +298,7 @@ def main():
 
         print("Agent 2: Requirements analysis PASSED")
 
-        print("Agent 3: Video production PASSED")
+        print("Agent 3: Video Editor PASSED")
 
         print("Production Coordinates: VERIFIED")
 

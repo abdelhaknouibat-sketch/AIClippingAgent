@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 from core.database import DatabaseConnections, create_new_database
 from core.orchestration.campaign_coordinator import CampaignCoordinator
-from agents.campaign_analyst.agent import CampaignAnalyst
+from agents.campaign_hunter.agent import CampaignHunter
 
 
 def main():
@@ -29,12 +29,12 @@ def main():
             DatabaseConnections(database)
         )
 
-        analyst = CampaignAnalyst(system)
-        analyst.register()
+        hunter = CampaignHunter(system)
+        hunter.register()
 
         # Test 1: Initial discovery.
 
-        report = analyst.discover_from_file(source)
+        report = hunter.discover_from_file(source)
 
         assert report["total_candidates"] == 3
         assert report["added_to_queue"] == 2
@@ -48,7 +48,8 @@ def main():
         assert campaigns[1]["campaign_key"] == "SIM-002"
 
         print("PASS: Valid campaigns added; incomplete campaign rejected.")
-                # Test 6: Orchestrator dispatch integration.
+
+        # Test 2: Orchestrator dispatch integration.
 
         dispatch_database = temp_path / "dispatch.sqlite3"
 
@@ -58,10 +59,10 @@ def main():
             DatabaseConnections(dispatch_database)
         )
 
-        dispatch_analyst = CampaignAnalyst(dispatch_system)
-        dispatch_analyst.register()
+        dispatch_hunter = CampaignHunter(dispatch_system)
+        dispatch_hunter.register()
 
-        task_id = dispatch_analyst.submit_discovery_task(source)
+        task_id = dispatch_hunter.submit_discovery_task(source)
 
         result = dispatch_system.orchestrator.run_task(task_id)
 
@@ -80,7 +81,7 @@ def main():
 
         # Test 2: Duplicate discovery.
 
-        report = analyst.discover_from_file(source)
+        report = hunter.discover_from_file(source)
 
         assert report["added_to_queue"] == 0
         assert report["duplicates"] == 2
@@ -98,7 +99,7 @@ def main():
 
         active_id = active["campaign_id"]
 
-        analyst.discover_from_file(source)
+        hunter.discover_from_file(source)
 
         current_active = system.queue.get_active_campaign()
 
@@ -111,7 +112,7 @@ def main():
         missing_file = temp_path / "missing.json"
 
         try:
-            analyst.discover_from_file(missing_file)
+            hunter.discover_from_file(missing_file)
             raise AssertionError("Missing file was accepted.")
         except FileNotFoundError:
             print("PASS: Missing source file rejected.")
@@ -125,7 +126,7 @@ def main():
         )
 
         try:
-            analyst.discover_from_file(invalid_file)
+            hunter.discover_from_file(invalid_file)
             raise AssertionError("Invalid JSON was accepted.")
         except json.JSONDecodeError:
             print("PASS: Invalid JSON rejected.")

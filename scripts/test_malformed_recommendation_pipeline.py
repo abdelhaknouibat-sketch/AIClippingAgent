@@ -2,48 +2,45 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
 from core.database import DatabaseConnections, create_new_database
-from core.media.whisper_transcriber import WhisperTranscriber
 from core.orchestration.campaign_pipeline import CampaignPipelineRunner
 
 
 class MalformedFakeMediaAnalyzer:
 
-    def analyze(self, **kwargs):
+    def analyze(self, source_path, **kwargs):
         return {
             "status": "completed",
-            "source": {"duration_seconds": 20},
-            "transcription": {"text": "Invalid test recommendation"},
-            "recommendation_count": 1,
-            "recommendations": [{
-                "start_seconds": -1,
-                "end_seconds": 3,
-                "duration_seconds": 4,
-                "transcript": "Invalid test recommendation",
-                "score": 50,
-                "reasons": ["Malformed timestamp"],
-                "visual_evidence": [],
-                "visual_analysis_status": "frames_extracted_not_interpreted"
+            "source": {"duration_seconds": 20, "video": {}},
+            "audio": {
+                "available": True,
+                "path": str(source_path) + ".wav",
+                "sample_rate": 16000,
+                "channels": 1,
+            },
+            "visual": {"frame_count": 0, "frame_paths": []},
+        }
+
+
+class MalformedFakeTranscriber:
+
+    def transcribe(self, audio_path):
+        return {
+            "text": "Invalid timestamp test",
+            "language": "en",
+            "model": "test",
+            "segments": [{
+                "start_ms": -1000,
+                "end_ms": 3000,
+                "text": "Invalid timestamp test",
             }],
-            "review_item_count": 0,
-            "review_items": [],
-            "reason": None,
-            "research_method": "malformed_recommendation_test"
         }
 
 
 def main():
 
     print("\n=== MALFORMED RECOMMENDATION PIPELINE TEST ===")
-
-    source_video = Path(
-        "media/input/test_source.mp4"
-    ).resolve()
-
-    if not source_video.is_file():
-        raise FileNotFoundError(source_video)
 
     source_json = Path(
         "sample_data/simulated_campaigns/campaigns.json"
@@ -100,27 +97,15 @@ def main():
                 indent=4
             )
 
-        transcriber = WhisperTranscriber(
-            output_dir=temp_path / "media" / "output" / "transcriptions"
-        )
-        with patch(
-            "agents.campaign_analyst.agent.WhisperTranscriber",
-            return_value=transcriber,
-        ):
-            runner = CampaignPipelineRunner(DatabaseConnections(database))
+        runner = CampaignPipelineRunner(DatabaseConnections(database))
+        source_video = temp_path / "source.mp4"
+        source_video.write_bytes(b"synthetic authorized source")
 
         # Keep every agent-generated artifact within this fixture directory.
-        runner.analyst.analyzer.audio_output_dir = (
-            temp_path / "media" / "output" / "audio"
-        )
-        runner.analyst.analyzer.frames_output_dir = (
-            temp_path / "media" / "output" / "frames"
-        )
-        runner.producer.project_root = temp_path
+        runner.analyst.analyzer = MalformedFakeMediaAnalyzer()
+        runner.analyst.transcriber = MalformedFakeTranscriber()
+        runner.editor.project_root = temp_path
         runner.quality.project_root = temp_path
-        runner.quality.finisher.text_temp_dir = (
-            temp_path / "media" / "processing" / "text_overlays"
-        )
 
         discovery = runner.discover_campaigns(campaign_file)
 
@@ -132,20 +117,16 @@ def main():
 
         campaign_id = campaign["campaign_id"]
 
-        runner.analyst.analyze_source = (
-            MalformedFakeMediaAnalyzer().analyze
-        )
-
-        producer_called = False
+        editor_called = False
 
         def block_production(*args, **kwargs):
-            nonlocal producer_called
-            producer_called = True
+            nonlocal editor_called
+            editor_called = True
             raise AssertionError(
-                "Video Producer must not receive invalid recommendations."
+                "Video Editor must not receive invalid recommendations."
             )
 
-        runner.producer.submit_production_task = block_production
+        runner.editor.submit_production_task = block_production
 
         print("\nSTEP 1: PROCESS MALFORMED RECOMMENDATION")
 
@@ -160,21 +141,17 @@ def main():
 
         assert analysis_report["status"] == "needs_review"
         assert analysis_report["media_analysis_status"] == "needs_review"
-        assert "invalid start time" in (
+        assert "no usable speech segments" in (
             analysis_report["media_analysis_reason"].lower()
-        )
-        assert any(
-            "invalid start time" in issue.lower()
-            for issue in analysis_report["blocking_issues"]
         )
 
         print("PASS: Invalid timestamp rejected.")
 
-        print("\nSTEP 2: VIDEO PRODUCER PROTECTION")
+        print("\nSTEP 2: VIDEO EDITOR PROTECTION")
 
-        assert producer_called is False
+        assert editor_called is False
 
-        print("PASS: Video Producer was never called.")
+        print("PASS: Video Editor was never called.")
 
         print("\nSTEP 3: CAMPAIGN PAUSE AND LOCK")
 

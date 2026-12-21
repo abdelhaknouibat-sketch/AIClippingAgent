@@ -7,8 +7,8 @@ from core.production_coordinates_store import ProductionCoordinatesStore
 from core.publishing.approval_manager import ApprovalManager
 from core.publishing.publishing_manager import PublishingManager
 
+from agents.campaign_hunter.agent import CampaignHunter
 from agents.campaign_analyst.agent import CampaignAnalyst
-from agents.video_producer.agent import VideoProducer
 from agents.clipping_editor.agent import VideoEditorAgent
 from agents.quality_inspector.agent import QualityInspector
 from agents.distribution_performance.agent import SocialPublisher
@@ -40,11 +40,8 @@ class CampaignPipelineRunner:
         )
 
         # Six specialized agents.
-
-        
+        self.hunter = CampaignHunter(self.coordinator)
         self.analyst = CampaignAnalyst(self.coordinator)
-
-        self.producer = VideoProducer(self.coordinator)
         self.editor = VideoEditorAgent(self.coordinator)
 
         self.quality = QualityInspector(self.coordinator)
@@ -54,13 +51,18 @@ class CampaignPipelineRunner:
         self.system_manager = SystemManager(self.coordinator)
 
         self._register_agents()
+        recovered = self.coordinator.recover_interrupted_workflows()
+        if recovered:
+            print(
+                f"[PIPELINE] Paused {recovered} interrupted campaign workflow(s) "
+                "for explicit review."
+            )
 
     def _register_agents(self):
 
         agents = [
-
+            self.hunter,
             self.analyst,
-            self.producer,
             self.editor,
             self.quality,
             self.publisher,
@@ -79,7 +81,7 @@ class CampaignPipelineRunner:
 
     def discover_campaigns(self, source_file):
 
-        task_id = self.analyst.submit_discovery_task(
+        task_id = self.hunter.submit_discovery_task(
                       source_file
                     )
 
@@ -202,6 +204,38 @@ class CampaignPipelineRunner:
             "reason": reason
         }
 
+    def resume_after_review(self, campaign_id, reviewer, reason):
+        if not isinstance(reviewer, str) or not reviewer.strip():
+            raise ValueError("A reviewer identity is required.")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("A review resolution reason is required.")
+
+        active = self.coordinator.get_active_campaign()
+        state = self.workflow.get_workflow(campaign_id)
+        if (
+            active is None
+            or active["campaign_id"] != campaign_id
+            or active["status"] not in ("paused", "failed")
+            or state is None
+            or state["stage"] not in ("needs_review", "failed")
+        ):
+            raise RuntimeError(
+                "Only a locked campaign awaiting explicit review can be resumed."
+            )
+
+        self.coordinator.resume_campaign(campaign_id)
+        self.workflow.transition(
+            campaign_id,
+            "analysis",
+            actor=reviewer,
+            reason=reason,
+        )
+        return {
+            "status": "resumed",
+            "campaign_id": campaign_id,
+            "stage": "analysis",
+        }
+
     # -------------------------------------------------
     # AGENT EXECUTION
     # -------------------------------------------------
@@ -249,20 +283,35 @@ class CampaignPipelineRunner:
                 "Campaign is not ready for analysis."
             )
 
+        self.workflow.transition(
+            campaign_id,
+            "analysis_running",
+            actor="pipeline_runner",
+            reason="Campaign Analyst stage claimed for processing.",
+        )
+
         # AGENT 2: CAMPAIGN ANALYST
-        # Evaluates campaign requirements and saves initial coordinates.
-
-        print("\\n[PIPELINE] AGENT 2: Campaign requirements analysis")
-
-        task_id = self.analyst.submit_analysis_task(campaign_id)
-        analysis = self._run_agent_task(campaign_id, task_id)
+        # Evaluates campaign requirements and analyzes authorized source media.
+        print("\n[PIPELINE] AGENT 2: Campaign and source-media analysis")
+        try:
+            task_id = self.analyst.submit_analysis_task(
+                campaign_id,
+                source_path=source_path,
+                source_authorized=source_authorized,
+            )
+            analysis = self._run_agent_task(campaign_id, task_id)
+        except Exception as error:
+            return self._fail_campaign(
+                campaign_id,
+                f"Campaign Analyst task could not run: {error}",
+            )
 
         if not isinstance(analysis, dict) or analysis.get("status") != "completed":
             return self._fail_campaign(
                 campaign_id,
-                analysis.get("error", "Campaign requirements analysis failed.")
+                analysis.get("error", "Campaign and source analysis failed.")
                 if isinstance(analysis, dict)
-                else "Campaign requirements analysis failed."
+                else "Campaign and source analysis failed."
             )
 
         analysis_report = analysis.get("result")
@@ -279,27 +328,41 @@ class CampaignPipelineRunner:
             "recommendation_count",
         }
 
-        if not isinstance(analysis_report, dict) or not required_fields.issubset(analysis_report):
+        if (
+            not isinstance(analysis_report, dict)
+            or not required_fields.issubset(analysis_report)
+        ):
             return self._fail_campaign(
-                campaign_id,
-                "Campaign Analyst returned a malformed requirements report."
+                campaign_id, "Campaign Analyst returned a malformed report."
             )
 
-        initial_version = analysis_report.get("coordinates_version")
+        coordinates_version = analysis_report.get("coordinates_version")
 
         if (
             analysis_report.get("campaign_id") != campaign_id
-            or not isinstance(initial_version, int)
-            or isinstance(initial_version, bool)
-            or initial_version < 1
-            or analysis_report.get("status") != "needs_review"
+            or not isinstance(coordinates_version, int)
+            or isinstance(coordinates_version, bool)
+            or coordinates_version < 1
+            or analysis_report.get("status") not in (
+                "ready_for_production",
+                "needs_review",
+            )
             or analysis_report.get("requirements_status") not in (
                 "needs_review",
                 "ready_for_production",
             )
-            or analysis_report.get("media_analysis_status") != "not_run"
-            or analysis_report.get("media_analysis_reason") is not None
-            or analysis_report.get("recommendation_count") != 0
+            or analysis_report.get("media_analysis_status") not in (
+                "completed",
+                "needs_review",
+                "not_run",
+            )
+            or (
+                analysis_report.get("media_analysis_reason") is not None
+                and not isinstance(analysis_report.get("media_analysis_reason"), str)
+            )
+            or not isinstance(analysis_report.get("recommendation_count"), int)
+            or isinstance(analysis_report.get("recommendation_count"), bool)
+            or analysis_report.get("recommendation_count") < 0
             or not isinstance(analysis_report.get("unknown_requirements"), list)
             or not all(isinstance(item, str) for item in analysis_report["unknown_requirements"])
             or not isinstance(analysis_report.get("blocking_issues"), list)
@@ -307,15 +370,26 @@ class CampaignPipelineRunner:
         ):
             return self._fail_campaign(
                 campaign_id,
-                "Campaign Analyst report contains invalid requirements-analysis values."
+                "Campaign Analyst report contains invalid analysis values."
             )
 
-        if analysis_report["requirements_status"] != "ready_for_production":
+        if (
+            analysis_report["requirements_status"] != "ready_for_production"
+            or analysis_report["media_analysis_status"] != "completed"
+            or analysis_report["recommendation_count"] < 1
+            or analysis_report["status"] != "ready_for_production"
+        ):
+            active = self.coordinator.get_active_campaign()
+            if active is not None and active["status"] == "active":
+                self.coordinator.pause_campaign(campaign_id)
             self.workflow.transition(
                 campaign_id,
                 "needs_review",
                 actor="campaign_analyst",
-                reason="Campaign requirements require human review."
+                reason=(
+                    analysis_report.get("media_analysis_reason")
+                    or "Campaign requirements or source-media analysis require review."
+                ),
             )
             return {
                 "status": "needs_review",
@@ -335,118 +409,25 @@ class CampaignPipelineRunner:
             saved_coordinates is None
             or saved_coordinates.get("campaign_id") != campaign_id
             or saved_coordinates.get("version_verified") is not True
-            or saved_coordinates.get("version") != initial_version
-            or saved_coordinates["coordinates"].get("coordinates_version") != initial_version
+            or saved_coordinates.get("version") != coordinates_version
+            or saved_coordinates["coordinates"].get("coordinates_version") != coordinates_version
             or saved_coordinates["coordinates"].get("campaign", {}).get("campaign_id") != campaign_id
         ):
             return self._fail_campaign(
                 campaign_id,
-                "Campaign Analyst did not save the expected initial Production Coordinates."
-            )
-
-        # AGENT 3: VIDEOPRODUCER
-        # Analyzes authorized source media and updates Production Coordinates.
-
-        print("\\n[PIPELINE] AGENT 3: Source-media analysis")
-
-        task_id = self.producer.submit_media_analysis_task(
-            campaign_id=campaign_id,
-            source_path=source_path,
-            source_authorized=source_authorized,
-            expected_coordinates_version=initial_version,
-        )
-
-        media_result = self._run_agent_task(campaign_id, task_id)
-
-        if not isinstance(media_result, dict) or media_result.get("status") != "completed":
-            return self._fail_campaign(
-                campaign_id,
-                media_result.get("error", "Source-media analysis failed.")
-                if isinstance(media_result, dict)
-                else "Source-media analysis failed."
-            )
-
-        media_report = media_result.get("result")
-
-        if (
-            not isinstance(media_report, dict)
-            or media_report.get("campaign_id") != campaign_id
-            or not isinstance(media_report.get("coordinates_version"), int)
-            or isinstance(media_report.get("coordinates_version"), bool)
-            or media_report.get("coordinates_version") <= initial_version
-            or media_report.get("status") not in ("ready_for_production", "needs_review")
-            or media_report.get("media_analysis_status") not in ("completed", "needs_review")
-            or not isinstance(media_report.get("recommendation_count"), int)
-            or isinstance(media_report.get("recommendation_count"), bool)
-            or media_report.get("recommendation_count") < 0
-            or (
-                media_report.get("media_analysis_reason") is not None
-                and not isinstance(media_report.get("media_analysis_reason"), str)
-            )
-        ):
-            return self._fail_campaign(
-                campaign_id,
-                "VideoProducer returned an invalid media-analysis report."
-            )
-
-        if media_report["status"] == "needs_review":
-            self.coordinator.pause_campaign(campaign_id)
-            self.workflow.transition(
-                campaign_id,
-                "needs_review",
-                actor="video_producer",
-                reason="Source-media analysis requires human review."
-            )
-            return {
-                "status": "needs_review",
-                "campaign_id": campaign_id,
-                "analysis_report": analysis_report,
-                "media_analysis_report": media_report,
-            }
-
-        if (
-            media_report["media_analysis_status"] != "completed"
-            or media_report["recommendation_count"] < 1
-        ):
-            return self._fail_campaign(
-                campaign_id,
-                "Source-media analysis is incomplete or produced no clip recommendations."
-            )
-
-        try:
-            saved_coordinates = self.coordinates.get_current(campaign_id)
-        except (TypeError, ValueError) as error:
-            return self._fail_campaign(
-                campaign_id,
-                f"Media-analysis Production Coordinates are invalid: {error}"
-            )
-
-        approved_coordinates_version = media_report["coordinates_version"]
-
-        if (
-            saved_coordinates is None
-            or saved_coordinates.get("campaign_id") != campaign_id
-            or saved_coordinates.get("version_verified") is not True
-            or saved_coordinates.get("version") != approved_coordinates_version
-            or saved_coordinates["coordinates"].get("coordinates_version") != approved_coordinates_version
-            or saved_coordinates["coordinates"].get("campaign", {}).get("campaign_id") != campaign_id
-        ):
-            return self._fail_campaign(
-                campaign_id,
-                "VideoProducer did not save the reported Production Coordinates version."
+                "Campaign Analyst did not save the reported Production Coordinates."
             )
 
         saved_analysis = saved_coordinates["coordinates"]["analysis"]
-
         if (
             saved_analysis.get("status") != "ready_for_production"
             or saved_analysis.get("requirements_status") != "ready_for_production"
             or saved_analysis.get("media_analysis_status") != "completed"
-            or saved_analysis.get("recommendation_count") != media_report["recommendation_count"]
+            or saved_analysis.get("recommendation_count") != analysis_report["recommendation_count"]
         ):
             return self._fail_campaign(
                 campaign_id,
-                "Saved Production Coordinates do not match the completed media-analysis report."
+                "Saved Production Coordinates do not match the Campaign Analyst report."
             )
 
         try:
@@ -456,7 +437,7 @@ class CampaignPipelineRunner:
                 if isinstance(source_analysis, dict)
                 else None
             )
-            self.producer._validate_recommendations(
+            self.analyst._validate_recommendations(
                 saved_analysis.get("recommendations"),
                 min_duration_seconds=saved_coordinates["coordinates"]["output"]["min_duration_seconds"],
                 max_duration_seconds=saved_coordinates["coordinates"]["output"]["max_duration_seconds"],
@@ -475,26 +456,37 @@ class CampaignPipelineRunner:
                 "Source-media analysis produced no clip recommendations."
             )
 
-        # AGENT 4: VIDEO EDITOR
+        # AGENT 3: VIDEO EDITOR
         # Produces clips using the validated saved Production Coordinates.
 
         self.workflow.transition(
             campaign_id,
             "production",
-            actor="video_producer",
-            reason="Requirements and source-media analysis completed; Production Coordinates saved."
+            actor="campaign_analyst",
+            reason="Requirements and source-media analysis completed."
+        )
+        self.workflow.transition(
+            campaign_id,
+            "production_running",
+            actor="pipeline_runner",
+            reason="Video Editor stage claimed for processing.",
         )
 
-        print("\\n[PIPELINE] AGENT 4: Video editing")
+        print("\n[PIPELINE] AGENT 3: Video editing")
 
-        task_id = self.editor.submit_production_task(
-            campaign_id=campaign_id,
-            source_path=source_path,
-            source_authorized=source_authorized,
-            expected_coordinates_version=approved_coordinates_version,
-        )
-
-        production = self._run_agent_task(campaign_id, task_id)
+        try:
+            task_id = self.editor.submit_production_task(
+                campaign_id=campaign_id,
+                source_path=source_path,
+                source_authorized=source_authorized,
+                expected_coordinates_version=coordinates_version,
+            )
+            production = self._run_agent_task(campaign_id, task_id)
+        except Exception as error:
+            return self._fail_campaign(
+                campaign_id,
+                f"Video Editor task could not run: {error}",
+            )
 
         if not isinstance(production, dict) or production.get("status") != "completed":
             return self._fail_campaign(
@@ -509,7 +501,7 @@ class CampaignPipelineRunner:
         if (
             not isinstance(production_report, dict)
             or production_report.get("campaign_id") != campaign_id
-            or production_report.get("coordinates_version") != approved_coordinates_version
+            or production_report.get("coordinates_version") != coordinates_version
             or production_report.get("status") != "drafts_generated"
             or not isinstance(production_report.get("clips"), list)
             or not production_report["clips"]
@@ -524,20 +516,31 @@ class CampaignPipelineRunner:
             "quality_check",
             actor="video_editor"
         )
+        self.workflow.transition(
+            campaign_id,
+            "quality_check_running",
+            actor="pipeline_runner",
+            reason="Quality Inspector stage claimed for processing.",
+        )
 
         # AGENT 4: QUALITY INSPECTOR
 
         print("\n[PIPELINE] AGENT 4: Quality inspection")
 
-        task_id = self.quality.submit_quality_task(
-            campaign_id,
-            production_report["clips"]
-        )
-
-        quality = self._run_agent_task(
-            campaign_id,
-            task_id
-        )
+        try:
+            task_id = self.quality.submit_quality_task(
+                campaign_id,
+                production_report["clips"]
+            )
+            quality = self._run_agent_task(
+                campaign_id,
+                task_id
+            )
+        except Exception as error:
+            return self._fail_campaign(
+                campaign_id,
+                f"Quality Inspector task could not run: {error}",
+            )
 
         if not isinstance(quality, dict) or quality.get("status") != "completed":
 
@@ -668,7 +671,7 @@ class CampaignPipelineRunner:
         if (
             quality_report.get("campaign_id") != campaign_id
             or quality_report.get("coordinates_version")
-            != approved_coordinates_version
+            != coordinates_version
             or not status_matches_counts
             or not isinstance(manual_review, list)
             or not all(isinstance(item, str) for item in manual_review)
@@ -783,24 +786,31 @@ class CampaignPipelineRunner:
                 "Campaign is not ready for publishing preparation."
             )
 
+        self.workflow.transition(
+            campaign_id,
+            "publishing_preparation_running",
+            actor="pipeline_runner",
+            reason="Social Publisher stage claimed after human approval.",
+        )
+
         # AGENT 5: SOCIAL PUBLISHER
 
-        task_id = self.publisher.submit_preparation_task(
-
-            campaign_id=campaign_id,
-
-            approval_id=approval_id,
-
-            captions=captions,
-
-            hashtags=hashtags
-
-        )
-
-        result = self.coordinator.run_agent_task(
-            campaign_id,
-            task_id
-        )
+        try:
+            task_id = self.publisher.submit_preparation_task(
+                campaign_id=campaign_id,
+                approval_id=approval_id,
+                captions=captions,
+                hashtags=hashtags,
+            )
+            result = self.coordinator.run_agent_task(
+                campaign_id,
+                task_id
+            )
+        except Exception as error:
+            return self._fail_campaign(
+                campaign_id,
+                f"Social Publisher task could not run: {error}",
+            )
 
         if result["status"] != "completed":
 
@@ -812,9 +822,23 @@ class CampaignPipelineRunner:
                 )
             )
 
-        report = result["result"]
+        report = result.get("result")
+        if not isinstance(report, dict) or report.get("status") not in (
+            "metadata_required",
+            "packages_ready",
+        ):
+            return self._fail_campaign(
+                campaign_id,
+                "Social Publisher returned a malformed preparation report.",
+            )
 
         if report["status"] == "metadata_required":
+            self.workflow.transition(
+                campaign_id,
+                "publishing_preparation",
+                actor="social_publisher",
+                reason="Publishing package metadata is incomplete.",
+            )
 
             return report
 
@@ -900,18 +924,6 @@ class CampaignPipelineRunner:
 
         # Complete workflow.
 
-        self.workflow.transition(
-
-            campaign_id,
-
-            "completed",
-
-            actor="publication_tracker",
-
-            reason="All publication packages recorded."
-
-        )
-
         self.coordinator.complete_campaign(
             campaign_id
         )
@@ -938,6 +950,7 @@ class CampaignPipelineRunner:
 
     def monitor_system(self):
 
+        self.coordinator.recover_interrupted_workflows()
         task_id = self.system_manager.submit_monitoring_task()
 
         return self.coordinator.orchestrator.run_task(

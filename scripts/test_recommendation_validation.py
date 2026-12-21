@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from agents.video_producer.agent import VideoProducer
+from agents.campaign_analyst.agent import CampaignAnalyst
 
 
 class ClipRecommendationValidationTests(unittest.TestCase):
@@ -12,25 +12,25 @@ class ClipRecommendationValidationTests(unittest.TestCase):
             {"start_seconds": 10, "duration_seconds": 20.5}
         ]
 
-        result = VideoProducer._validate_recommendations(
+        result = CampaignAnalyst._validate_recommendations(
             recommendations
         )
 
         self.assertEqual(result, recommendations)
 
     def test_empty_list_is_valid(self):
-        result = VideoProducer._validate_recommendations([])
+        result = CampaignAnalyst._validate_recommendations([])
         self.assertEqual(result, [])
 
     def test_non_list_is_rejected(self):
         for value in (None, {}, "invalid", 123):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(ValueError, "Invalid recommendations"):
-                    VideoProducer._validate_recommendations(value)
+                    CampaignAnalyst._validate_recommendations(value)
 
     def test_non_dictionary_item_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "Invalid structure"):
-            VideoProducer._validate_recommendations([None])
+            CampaignAnalyst._validate_recommendations([None])
 
     def test_invalid_start_times_are_rejected(self):
         invalid_values = [-1, "1", True, None, math.nan, math.inf, -math.inf]
@@ -43,7 +43,7 @@ class ClipRecommendationValidationTests(unittest.TestCase):
                 }
 
                 with self.assertRaisesRegex(ValueError, "Invalid start time"):
-                    VideoProducer._validate_recommendations(
+                    CampaignAnalyst._validate_recommendations(
                         [recommendation]
                     )
 
@@ -58,7 +58,7 @@ class ClipRecommendationValidationTests(unittest.TestCase):
                 }
 
                 with self.assertRaisesRegex(ValueError, "Invalid duration"):
-                    VideoProducer._validate_recommendations(
+                    CampaignAnalyst._validate_recommendations(
                         [recommendation]
                     )
 

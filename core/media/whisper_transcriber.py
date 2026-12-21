@@ -1,4 +1,5 @@
 ﻿import json
+import shutil
 import subprocess
 import uuid
 
@@ -18,16 +19,20 @@ class WhisperTranscriber:
 
         self.project_root = Path(__file__).resolve().parents[2]
 
-        self.executable_path = Path(
-            executable_path or (
-                self.project_root
-                / "models"
-                / "transcription"
-                / "whisper.cpp"
-                / "Release"
-                / "whisper-cli.exe"
-            )
+        bundled_executable = (
+            self.project_root
+            / "models"
+            / "transcription"
+            / "whisper.cpp"
+            / "Release"
+            / "whisper-cli.exe"
         )
+        if executable_path is not None:
+            self.executable_path = Path(executable_path)
+        elif bundled_executable.is_file():
+            self.executable_path = bundled_executable
+        else:
+            self.executable_path = shutil.which("whisper-cli")
 
         self.model_path = Path(
             model_path or (
@@ -54,7 +59,12 @@ class WhisperTranscriber:
 
     def _validate_installation(self):
 
-        if not self.executable_path.is_file():
+        if self.executable_path is None:
+            raise FileNotFoundError(
+                "Whisper executable not found. Bundle whisper-cli or install it on PATH."
+            )
+
+        if isinstance(self.executable_path, Path) and not self.executable_path.is_file():
             raise FileNotFoundError(
                 f"Whisper executable not found: {self.executable_path}"
             )

@@ -87,12 +87,15 @@ def main():
 
         stages = [
             "analysis",
+            "analysis_running",
             "production",
+            "production_running",
             "quality_check",
+            "quality_check_running",
             "awaiting_approval",
             "publishing_preparation",
-            "awaiting_publication",
-            "completed"
+            "publishing_preparation_running",
+            "awaiting_publication"
         ]
 
         for stage in stages:
@@ -103,7 +106,35 @@ def main():
                 actor="integration_test"
             )
 
-        print("PASS: First campaign completed its workflow.")
+        assert workflow.get_workflow(first_id)["stage"] == "awaiting_publication"
+        with system.database_connections.write_transaction() as connection:
+            now = system.orchestrator._now()
+            connection.execute(
+                """
+                INSERT INTO content_approvals (
+                    approval_id, campaign_id, coordinates_version,
+                    report_json, status, reviewer, created_at, updated_at
+                )
+                VALUES (?, ?, 1, '{}', 'approved', 'test_reviewer', ?, ?)
+                """,
+                ("workflow-test-approval", first_id, now, now),
+            )
+            connection.execute(
+                """
+                INSERT INTO publication_packages (
+                    package_id, approval_id, campaign_id,
+                    coordinates_version, clip_path, clip_sha256,
+                    platform, hashtags_json, status, created_at, updated_at,
+                    published_at
+                )
+                VALUES (
+                    'workflow-test-package', 'workflow-test-approval', ?,
+                    1, 'test.mp4', 'test-hash', 'TEST', '[]',
+                    'published', ?, ?, ?
+                )
+                """,
+                (first_id, now, now, now),
+            )
 
         # Verify second cannot progress.
 
@@ -128,9 +159,9 @@ def main():
 
         saved = reopened.get_workflow(first_id)
 
-        assert saved["stage"] == "completed"
+        assert saved["stage"] == "awaiting_publication"
 
-        assert saved["revision"] == 8
+        assert saved["revision"] == len(stages) + 1
 
         print("PASS: Workflow persisted.")
 
@@ -138,13 +169,15 @@ def main():
 
         history = reopened.get_history(first_id)
 
-        assert len(history) == 8
+        assert len(history) == len(stages) + 1
 
         print("PASS: Full transition history preserved.")
 
         # Release first campaign.
 
         system.complete_campaign(first_id)
+        assert workflow.get_workflow(first_id)["stage"] == "completed"
+        assert len(reopened.get_history(first_id)) == len(stages) + 2
 
         # Activate second.
 

@@ -9,33 +9,38 @@ from core.media.video_inspector import VideoInspector
 
 from agents.campaign_hunter.agent import CampaignHunter
 from agents.campaign_analyst.agent import CampaignAnalyst
-from agents.clipping_editor.agent import VideoProducer
+from agents.clipping_editor.agent import VideoEditorAgent
 from agents.quality_inspector.agent import QualityInspector
 
 
 class FakeMediaAnalyzer:
 
     def analyze(self, **settings):
-        duration = settings["min_duration_seconds"]
         return {
             "status": "completed",
-            "reason": None,
-            "source": {"duration_seconds": 60},
-            "transcription": {"text": "Integration test clip"},
-            "recommendation_count": 1,
-            "recommendations": [{
-                "start_seconds": 1,
-                "end_seconds": 1 + duration,
-                "duration_seconds": duration,
-                "transcript": "Integration test clip",
-                "score": 50,
-                "reasons": ["Test recommendation"],
-                "visual_evidence": [],
-                "visual_analysis_status": "frames_extracted_not_interpreted"
+            "source": {"duration_seconds": 60, "video": {}},
+            "audio": {
+                "available": True,
+                "path": "test_audio.wav",
+                "sample_rate": 16000,
+                "channels": 1,
+            },
+            "visual": {"frame_count": 0, "frame_paths": []},
+        }
+
+
+class FakeTranscriber:
+
+    def transcribe(self, audio_path):
+        return {
+            "text": "Integration test clip",
+            "language": "en",
+            "model": "test",
+            "segments": [{
+                "start_ms": 1000,
+                "end_ms": 5000,
+                "text": "Integration test clip",
             }],
-            "review_item_count": 0,
-            "review_items": [],
-            "research_method": "test_media_analyzer"
         }
 
 
@@ -134,13 +139,17 @@ def main():
 
         print("\nSTEP 3: CAMPAIGN ANALYSIS")
 
-        analyst = CampaignAnalyst(system)
-        analyst.analyze_source = FakeMediaAnalyzer().analyze
+        analyst = CampaignAnalyst(
+            system,
+            analyzer=FakeMediaAnalyzer(),
+            transcriber=FakeTranscriber(),
+        )
         analyst.register()
 
         task_id = analyst.submit_analysis_task(
             campaign_id,
-            source_path=source_video
+            source_path=source_video,
+            source_authorized=True,
         )
 
         result = system.run_agent_task(
@@ -161,16 +170,20 @@ def main():
 
         print("\nSTEP 4: VIDEO PRODUCTION")
 
-        producer = VideoProducer(system)
-        producer.register()
+        editor = VideoEditorAgent(system)
+        editor.register()
 
-        task_id = producer.submit_production_task(
+        task_id = editor.submit_production_task(
 
             campaign_id=campaign_id,
 
             source_path=source_video,
 
             source_authorized=True,
+
+            expected_coordinates_version=(
+                result["result"]["coordinates_version"]
+            ),
 
             output_dir=temp_path / "drafts"
 
@@ -187,7 +200,7 @@ def main():
 
         assert draft_report["clips_generated"] == 1
 
-        print("PASS: Agent 3 produced the draft video.")
+        print("PASS: Video Editor produced the draft video.")
 
         # AGENT 4
 

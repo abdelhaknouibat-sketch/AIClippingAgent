@@ -227,15 +227,22 @@ class Orchestrator:
 
     def list_agents(self):
 
+        if not self._handlers:
+            return []
+
+        registered_names = tuple(self._handlers)
+        placeholders = ", ".join("?" for _ in registered_names)
+
         with self.database_connections.read_transaction() as connection:
 
-            rows = connection.execute("""
-
+            rows = connection.execute(
+                f"""
                 SELECT * FROM agents
-
+                WHERE name IN ({placeholders})
                 ORDER BY registered_at
-
-            """).fetchall()
+                """,
+                registered_names,
+            ).fetchall()
 
         return [dict(row) for row in rows]
 

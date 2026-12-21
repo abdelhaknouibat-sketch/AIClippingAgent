@@ -24,8 +24,8 @@ class QualityInspector:
             coordinator.database_connections
         )
 
-        self.inspector = VideoInspector()
-        self.finisher = VideoFinisher()
+        self.inspector = None
+        self.finisher = None
 
         self.project_root = Path(__file__).resolve().parents[2]
 
@@ -121,6 +121,11 @@ class QualityInspector:
         }
 
     def handle_quality_task(self, payload):
+
+        if self.inspector is None:
+            self.inspector = VideoInspector()
+        if self.finisher is None:
+            self.finisher = VideoFinisher()
 
         campaign_id = payload.get("campaign_id")
 

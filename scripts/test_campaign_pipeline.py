@@ -2,10 +2,8 @@ import json
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
 from core.database import DatabaseConnections, create_new_database
-from core.media.whisper_transcriber import WhisperTranscriber
 from core.orchestration.campaign_pipeline import CampaignPipelineRunner
 
 
@@ -14,25 +12,14 @@ class FakeMediaAnalyzer:
     def analyze(self, source_path, **kwargs):
         return {
             "status": "completed",
-            "source": {"duration_seconds": 20},
-            "audio": {"available": True, "path": "fake_audio.wav", "sample_rate": 16000, "channels": 1},
+            "source": {"duration_seconds": 20, "video": {}},
+            "audio": {
+                "available": True,
+                "path": "fake_audio.wav",
+                "sample_rate": 16000,
+                "channels": 1,
+            },
             "visual": {"frame_paths": [], "frame_count": 0},
-            "transcription": {"text": "Integration test clip"},
-            "recommendation_count": 1,
-            "recommendations": [{
-                "start_seconds": 1.0,
-                "end_seconds": 5.0,
-                "duration_seconds": 4.0,
-                "transcript": "Integration test clip",
-                "score": 50,
-                "reasons": ["Deterministic integration test"],
-                "visual_evidence": [],
-                "visual_analysis_status": "frames_extracted_not_interpreted"
-            }],
-            "review_item_count": 0,
-            "review_items": [],
-            "reason": None,
-            "research_method": "integration_test"
         }
 
 
@@ -41,16 +28,40 @@ class EmptyFakeMediaAnalyzer:
     def analyze(self, source_path, **kwargs):
         return {
             "status": "completed",
-            "source": {"duration_seconds": 20},
-            "audio": {"available": True, "path": "fake_audio.wav", "sample_rate": 16000, "channels": 1},
+            "source": {"duration_seconds": 20, "video": {}},
+            "audio": {
+                "available": True,
+                "path": "fake_audio.wav",
+                "sample_rate": 16000,
+                "channels": 1,
+            },
             "visual": {"frame_paths": [], "frame_count": 0},
-            "transcription": {"text": ""},
-            "recommendation_count": 0,
-            "recommendations": [],
-            "review_item_count": 0,
-            "review_items": [],
-            "reason": None,
-            "research_method": "empty_recommendation_test"
+        }
+
+
+class FakeTranscriber:
+
+    def transcribe(self, audio_path):
+        return {
+            "text": "Integration test clip",
+            "language": "en",
+            "model": "test",
+            "segments": [{
+                "start_ms": 1000,
+                "end_ms": 5000,
+                "text": "Integration test clip",
+            }],
+        }
+
+
+class EmptyFakeTranscriber:
+
+    def transcribe(self, audio_path):
+        return {
+            "text": "",
+            "language": "en",
+            "model": "test",
+            "segments": [],
         }
 
 
@@ -145,42 +156,23 @@ def main():
 
         print("\nSTEP 1: INITIALIZING SYSTEM")
 
-        transcriber = WhisperTranscriber(
-            output_dir=temp_path / "media" / "output" / "transcriptions"
-        )
-        with patch(
-            "agents.video_producer.agent.WhisperTranscriber",
-            return_value=transcriber,
-        ):
-            runner = CampaignPipelineRunner(DatabaseConnections(database))
-
-        runner.producer.transcriber.transcribe = lambda audio_path: {
-            "text": "Integration test clip",
-            "language": "en",
-            "model": "test",
-            "segments": [
-                {
-                    "start_ms": 1000,
-                    "end_ms": 5000,
-                    "text": "Integration test clip",
-                }
-            ],
-        }
+        runner = CampaignPipelineRunner(DatabaseConnections(database))
+        runner.analyst.analyzer = FakeMediaAnalyzer()
+        runner.analyst.transcriber = FakeTranscriber()
 
         # Keep every agent-generated artifact within this fixture directory.
-        runner.producer.analyzer.audio_output_dir = (
-            temp_path / "media" / "output" / "audio"
-        )
-        runner.producer.analyzer.frames_output_dir = (
-            temp_path / "media" / "output" / "frames"
-        )
-        runner.producer.project_root = temp_path
+        runner.editor.project_root = temp_path
         runner.quality.project_root = temp_path
-        runner.quality.finisher.text_temp_dir = (
-            temp_path / "media" / "processing" / "text_overlays"
-        )
 
         assert len(runner.coordinator.orchestrator.list_agents()) == 6
+        assert {agent["name"] for agent in runner.coordinator.orchestrator.list_agents()} == {
+            "campaign_hunter",
+            "campaign_analyst",
+            "video_editor",
+            "quality_inspector",
+            "social_publisher",
+            "system_manager",
+        }
 
         print("PASS: Six agents registered.")
 
@@ -218,7 +210,8 @@ def main():
 
         print("\nSTEP 4: AUTOMATED PRODUCTION")
 
-        runner.producer.analyzer.analyze = FakeMediaAnalyzer().analyze
+        runner.analyst.analyzer = FakeMediaAnalyzer()
+        runner.analyst.transcriber = FakeTranscriber()
 
         production = runner.process_active_campaign(
             source_path=source_video,
@@ -405,7 +398,8 @@ def main():
 
         print("\\nSTEP 11: EMPTY RECOMMENDATIONS")
 
-        runner.producer.analyzer.analyze = EmptyFakeMediaAnalyzer().analyze
+        runner.analyst.analyzer = EmptyFakeMediaAnalyzer()
+        runner.analyst.transcriber = EmptyFakeTranscriber()
 
         empty_result = runner.process_active_campaign(
             source_path=source_video,

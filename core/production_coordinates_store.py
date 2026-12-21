@@ -214,10 +214,10 @@ class ProductionCoordinatesStore:
         campaign_id,
         expected_version,
         media_analysis,
-        created_by="video_producer",
+        created_by="campaign_analyst",
     ):
         """
-        Atomically update VideoProducer-owned media-analysis fields.
+        Atomically update Campaign Analyst-owned media-analysis fields.
 
         Campaign requirements and other Production Coordinates sections
         remain untouched.
@@ -243,7 +243,7 @@ class ProductionCoordinatesStore:
 
         if unexpected:
             raise ValueError(
-                f"VideoProducer cannot update fields: {sorted(unexpected)}"
+                f"Media analysis cannot update fields: {sorted(unexpected)}"
             )
 
         if not isinstance(expected_version, int) or isinstance(

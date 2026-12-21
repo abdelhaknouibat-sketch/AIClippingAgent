@@ -24,7 +24,7 @@ class VideoEditorAgent:
             coordinator.database_connections
         )
 
-        self.editor = VideoEditor()
+        self.editor = None
 
         self.project_root = Path(__file__).resolve().parents[2]
 
@@ -520,6 +520,9 @@ class VideoEditorAgent:
                 raise RuntimeError(
                     "The source video changed while its production snapshot was created."
                 )
+
+            if self.editor is None:
+                self.editor = VideoEditor()
 
             for index, segment in enumerate(validated_segments, start=1):
                 output_path = output_dir / f"clip_{index:03d}.mp4"

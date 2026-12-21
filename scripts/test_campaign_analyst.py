@@ -114,13 +114,13 @@ def main():
 
         print("PASS: Production Coordinates saved.")
 
-                # Test VideoProducer media-analysis handoff.
+        # Test Campaign Analyst media-analysis coordinate updates.
 
         original_requirements = saved["coordinates"]["output"].copy()
 
         media_update = {
             "media_analysis_reason": None,
-            "research_method": "video_producer_test"
+            "research_method": "campaign_analyst_test"
         }
 
         new_version = store.update_media_analysis(
@@ -139,11 +139,11 @@ def main():
         history = store.get_history(active["campaign_id"])
 
         assert history[-1]["version"] == 2
-        assert history[-1]["created_by"] == "video_producer"
+        assert history[-1]["created_by"] == "campaign_analyst"
 
         print("PASS: Media analysis update preserves campaign requirements.")
         print("PASS: Coordinates version increments correctly.")
-        print("PASS: Update history records VideoProducer.")
+        print("PASS: Update history records Campaign Analyst.")
 
         # Reject stale version.
 
@@ -157,7 +157,7 @@ def main():
         except RuntimeError:
             print("PASS: Stale coordinates version rejected.")
 
-        # Reject changes outside VideoProducer ownership.
+        # Reject media-analysis updates to campaign requirements.
 
         try:
             store.update_media_analysis(

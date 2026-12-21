@@ -57,7 +57,25 @@ def create_coordinates(campaign, style="dynamic"):
         "analysis": {
             "status": "ready_for_production",
             "unknown_requirements": [],
-            "blocking_issues": []
+            "blocking_issues": [],
+            "requirements_status": "ready_for_production",
+            "media_analysis_status": "completed",
+            "recommendation_count": 1,
+            "recommendations": [{
+                "start_seconds": 0,
+                "end_seconds": 30,
+                "duration_seconds": 30,
+            }],
+            "source_analysis": {
+                "duration_seconds": 60,
+                "file_path": "/tmp/source.mp4",
+                "file_size_bytes": 1,
+            },
+            "source_identity": {
+                "path": "/tmp/source.mp4",
+                "sha256": "a" * 64,
+                "size_bytes": 1,
+            },
         }
     }
 

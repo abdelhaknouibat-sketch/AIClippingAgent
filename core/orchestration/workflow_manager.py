@@ -14,6 +14,12 @@ class WorkflowManager:
 
         "analysis": [
             "needs_review",
+            "analysis_running",
+            "failed"
+        ],
+
+        "analysis_running": [
+            "needs_review",
             "production",
             "failed"
         ],
@@ -24,11 +30,21 @@ class WorkflowManager:
         ],
 
         "production": [
+            "production_running",
+            "failed"
+        ],
+
+        "production_running": [
             "quality_check",
             "failed"
         ],
 
         "quality_check": [
+            "quality_check_running",
+            "failed"
+        ],
+
+        "quality_check_running": [
             "awaiting_approval",
             "production",
             "failed"
@@ -42,21 +58,22 @@ class WorkflowManager:
         ],
 
         "publishing_preparation": [
+            "publishing_preparation_running",
+            "failed"
+        ],
+
+        "publishing_preparation_running": [
             "awaiting_publication",
+            "publishing_preparation",
             "failed"
         ],
 
         "awaiting_publication": [
-            "completed",
             "failed"
         ],
 
         "failed": [
             "analysis",
-            "production",
-            "quality_check",
-            "publishing_preparation",
-            "awaiting_publication",
             "cancelled"
         ],
 
@@ -227,6 +244,12 @@ class WorkflowManager:
                 raise RuntimeError(
                     f"Invalid workflow transition: "
                     f"{previous_stage} -> {new_stage}"
+                )
+
+            if new_stage == "completed":
+                raise RuntimeError(
+                    "Campaign completion must use CampaignCoordinator so "
+                    "publication state and the queue lock commit atomically."
                 )
 
             # Verify that the campaign still owns the lock.

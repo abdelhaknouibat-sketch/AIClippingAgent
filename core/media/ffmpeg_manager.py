@@ -1,4 +1,5 @@
 import subprocess
+import shutil
 
 from pathlib import Path
 
@@ -13,21 +14,39 @@ class FFmpegManager:
             project_root / "tools" / "ffmpeg" / "bin"
         )
 
-        self.ffmpeg = binary_folder / "ffmpeg.exe"
-        self.ffprobe = binary_folder / "ffprobe.exe"
+        self.ffmpeg = self._find_binary(
+            binary_folder / "ffmpeg.exe",
+            binary_folder / "ffmpeg",
+            "ffmpeg",
+        )
+        self.ffprobe = self._find_binary(
+            binary_folder / "ffprobe.exe",
+            binary_folder / "ffprobe",
+            "ffprobe",
+        )
 
         self._verify_installation()
 
+    @staticmethod
+    def _find_binary(*candidates):
+        for candidate in candidates[:-1]:
+            path = Path(candidate)
+            if path.is_file():
+                return path
+        return shutil.which(candidates[-1])
+
     def _verify_installation(self):
 
-        if not self.ffmpeg.is_file():
+        if self.ffmpeg is None:
             raise FileNotFoundError(
-                f"FFmpeg not found: {self.ffmpeg}"
+                "FFmpeg executable not found. Bundle it under tools/ffmpeg/bin "
+                "or install ffmpeg on PATH."
             )
 
-        if not self.ffprobe.is_file():
+        if self.ffprobe is None:
             raise FileNotFoundError(
-                f"FFprobe not found: {self.ffprobe}"
+                "FFprobe executable not found. Bundle it under tools/ffmpeg/bin "
+                "or install ffprobe on PATH."
             )
 
     @staticmethod
